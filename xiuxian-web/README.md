@@ -1,6 +1,8 @@
 # xiuxian-web
 
-由 SnowLuma-web 迁移的修仙群机器人 Web 控制台，通过 LLBot 的 OneBot 11 正向 WebSocket 运行。数据库沿用原有 MySQL 表和迁移版本，可直接复用原库。
+QQ 群聊游戏「小小修仙」自动挂机机器人项目的主维护版本。
+
+由 [xiaoxiaoxiuxian_guaji](https://github.com/SnowDreamXUE/xiaoxiaoxiuxian_guaji) 仓库中的子项目 **SnowLuma-web** 迁移而来：机器人业务行为与 SnowLuma-web 完全一致，通过 LLBot 的 OneBot 11 正向 WebSocket 运行，此后脱离 SnowLuma-web 独立维护演进。数据库沿用原有 MySQL 表和迁移版本，可直接复用原库。
 
 - 机器人：OneBot v11 正向 WebSocket，全部任务状态机与调度（业务时区 Asia/Shanghai）。
 - Web 控制台：登录/会话/CSRF、admin 与 viewer 角色、审计日志、配置版本化保存（乐观锁）、受控运行操作。
