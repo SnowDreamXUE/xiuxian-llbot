@@ -24,16 +24,22 @@ CONNECTION_FIELDS = [
     "ws_url", "access_token", "group_id", "self_qq", "bot_qq", "admin_qq",
     "captcha_notify_mode",
 ]
-TASK_FIELDS = [
-    "default_state", "realm_type", "manual_secret_realm",
-    "manual_secret_realm_notice", "master_qq", "daily_hour",
-    "bot_auto_start", "market_monitor", "dual_cultivation", "dual_time",
-    "auto_gift_enabled",
-    "send_interval",
-    "api_timeout", "reply_timeout", "captcha_ai_enabled",
-    "reconnect_initial_seconds", "reconnect_max_seconds",
-    "debug", "log_file", "log_backup_days",
+TASK_FIELD_GROUPS = [
+    ("日程与探索", (
+        "default_state", "realm_type", "manual_secret_realm",
+        "manual_secret_realm_notice", "master_qq", "daily_hour", "dual_time",
+    )),
+    ("启动与功能", (
+        "bot_auto_start", "market_monitor", "dual_cultivation",
+        "auto_gift_enabled", "captcha_ai_enabled",
+    )),
+    ("高级设置", (
+        "send_interval", "api_timeout", "reply_timeout",
+        "reconnect_initial_seconds", "reconnect_max_seconds",
+        "debug", "log_file", "log_backup_days",
+    )),
 ]
+TASK_FIELDS = [name for _, names in TASK_FIELD_GROUPS for name in names]
 
 
 def _fields(names):
@@ -73,7 +79,7 @@ async def verify_csrf_admin_csrf(request: Request):
 
 @router.get("/")
 def dashboard(request: Request, db: Session = Depends(get_db),
-              user=Depends(require_login)):
+              user=Depends(require_login), fragment: bool = False):
     runtime = request.app.state.control.runtime
     status = runtime.get_status() if runtime else {
         "online": False, "stopped": True, "runtime_switches": {},
@@ -83,7 +89,8 @@ def dashboard(request: Request, db: Session = Depends(get_db),
     events = list(db.scalars(select(RuntimeEvent)
                              .order_by(RuntimeEvent.id.desc()).limit(20)))
     version = request.app.state.config.get_version(db)
-    return request.app.state.templates.TemplateResponse(request, "dashboard.html", _page_ctx(
+    template = "dashboard_live.html" if fragment else "dashboard.html"
+    return request.app.state.templates.TemplateResponse(request, template, _page_ctx(
         request, user, status=status, events=events, config_version=version))
 
 
@@ -108,9 +115,9 @@ def connection_page(request: Request, db: Session = Depends(get_db),
         request, "settings.html", _page_ctx(
             request, user,
             title="基础连接与群配置", action="/settings/connection",
-            fields=_fields(CONNECTION_FIELDS), values=values,
+            field_groups=[("连接与群组", _fields(CONNECTION_FIELDS))],
+            values=values,
             version=config.get_version(db),
-            is_connection_page=True,
             token_status=token_status,
         ))
 
@@ -124,8 +131,9 @@ def tasks_page(request: Request, db: Session = Depends(get_db),
         request, "settings.html", _page_ctx(
             request, user,
             title="任务配置", action="/settings/tasks",
-            fields=_fields(TASK_FIELDS), values=values,
-            version=config.get_version(db), is_connection_page=False))
+            field_groups=[(label, _fields(names)) for label, names in TASK_FIELD_GROUPS],
+            values=values,
+            version=config.get_version(db)))
 
 
 @router.post("/settings/connection")
@@ -354,12 +362,13 @@ def _apply_lists(request: Request, user) -> str:
 # ---------- 受控操作 ----------
 
 @router.get("/operations")
-def operations_page(request: Request, user=Depends(require_admin)):
+def operations_page(request: Request, user=Depends(require_admin),
+                    fragment: bool = False):
     runtime = request.app.state.control.runtime
     status = runtime.get_status() if runtime else None
+    template = "operations_live.html" if fragment else "operations.html"
     return request.app.state.templates.TemplateResponse(
-        request, "operations.html", _page_ctx(
-            request, user, status=status))
+        request, template, _page_ctx(request, user, status=status))
 
 
 @router.post("/operations/{action}")
@@ -403,13 +412,13 @@ async def operations_action(request: Request, action: str,
         elif action == "market-off":
             await runtime.set_market_monitor(False)
         elif action == "dual-on":
-            runtime.set_dual_cultivation(True)
+            await runtime.set_dual_cultivation(True)
         elif action == "dual-off":
-            runtime.set_dual_cultivation(False)
+            await runtime.set_dual_cultivation(False)
         elif action == "beichuangong-on":
-            runtime.set_beichuangong(True)
+            await runtime.set_beichuangong(True)
         elif action == "beichuangong-off":
-            runtime.set_beichuangong(False)
+            await runtime.set_beichuangong(False)
         elif action == "reload-config":
             result = control.reload_configuration(user.username, ip)
             auth.audit(db, user.username, "operation", "reload-config",
