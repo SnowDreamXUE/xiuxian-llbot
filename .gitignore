@@ -1,0 +1,30 @@
+# Runtime secrets and local configuration
+LogCatch/
+**/.env
+**/config.json
+**/dual_partners.json
+**/custom_commands.json
+**/captcha_ai.json
+
+# Local environments, caches and generated logs
+**/.venv/
+**/venv/
+**/__pycache__/
+**/*.py[cod]
+**/log/
+**/logs/
+
+# Generated plugin and deployment archives
+**/*.zip
+**/*.tgz
+**/*.tar.gz
+**/*.whl
+
+# Local database and editor files
+**/*.sqlite
+**/*.sqlite3
+**/*.db
+.idea/
+.vscode/
+Thumbs.db
+Desktop.ini
