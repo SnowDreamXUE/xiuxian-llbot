@@ -1,0 +1,13 @@
+{
+  "ws_url": "ws://127.0.0.1:3001",
+  "access_token": "",
+  "group_id": null,
+  "private_capture_enabled": true,
+  "output_dir": "log",
+  "captcha_capture_enabled": true,
+  "captcha_output_dir": "log/captcha",
+  "captcha_download_timeout": 20,
+  "reconnect_initial_seconds": 5,
+  "reconnect_max_seconds": 60,
+  "log_backup_days": 30
+}

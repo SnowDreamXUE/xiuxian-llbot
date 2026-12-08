@@ -1,5 +1,4 @@
 # Runtime secrets and local configuration
-LogCatch/
 **/.env
 **/config.json
 **/dual_partners.json

@@ -10,6 +10,7 @@ QQ 群聊游戏「小小修仙」的自动挂机机器人项目。
 |---|---|---|---|
 | [xiuxian-web](xiuxian-web/README.md) | 宝塔面板 / 云服务器 / 本地 | LLBot OneBot v11 正向 WebSocket | **推荐**，主维护版本。业务代码由 SnowLuma-web 迁移而来、此后独立维护，网页控制台 + MySQL 配置管理 |
 | [OneBotButtonBridge](OneBotButtonBridge/README.md) | LLBot 插件 | OneBot v11 扩展 action | 补回 LLBot 数组消息中被丢弃的游戏内联键盘，提供 `click_inline_keyboard_button` action |
+| [LogCatch](LogCatch/README.md) | 开发 / 排查工具 | OneBot v11 正向 WebSocket | 采集并保存目标群原始事件（含 `keyboard` 段），按天切割、自动清理过期日志 |
 
 SnowLuma-web 版本的功能在 xiuxian-web 中全部保留（签到、宗门丹药、宗门任务、悬赏令、秘境探索、双修、游历感悟、灵田收取、晚间查漏、验证码处理、坊市监控和药材自动上架，支持 `default_state` 重启恢复），并在此之上继承了带账号登录的网页控制台、MySQL 配置管理、敏感信息加密、配置版本冲突保护和审计日志。迁移期间新增的 OneBotButtonBridge 用于补回 LLBot 数组消息格式丢弃的原生按钮数据。
 
@@ -40,7 +41,8 @@ xiaoxiao-llbot/
 │   ├── run.py
 │   ├── templates/ static/
 │   └── app/                  # Web 控制台 + 机器人业务（迁移自 SnowLuma-web）
-└── OneBotButtonBridge/       # LLBot 插件：补回原生键盘数据，提供按钮点击 action
+├── OneBotButtonBridge/       # LLBot 插件：补回原生键盘数据，提供按钮点击 action
+└── LogCatch/                 # 事件采集工具：保存目标群原始事件
 ```
 
 ## 快速开始
