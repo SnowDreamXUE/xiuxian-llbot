@@ -1,9 +1,20 @@
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
-import ElementPlus from 'element-plus'
+import {
+  ElButton, ElDropdown, ElDropdownItem, ElDropdownMenu, ElInput,
+  ElInputNumber, ElOption, ElSelect, ElSwitch,
+} from 'element-plus'
 import 'element-plus/dist/index.css'
 import App from './App.vue'
 import { router } from './router'
 import './styles.css'
 
-createApp(App).use(createPinia()).use(router).use(ElementPlus).mount('#app')
+const app = createApp(App)
+for (const component of [
+  ElButton, ElDropdown, ElDropdownItem, ElDropdownMenu, ElInput,
+  ElInputNumber, ElOption, ElSelect, ElSwitch,
+]) {
+  app.component(component.name!, component)
+}
+
+app.use(createPinia()).use(router).mount('#app')

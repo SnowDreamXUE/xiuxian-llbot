@@ -18,14 +18,14 @@ SnowLuma-web 版本的功能在 xiuxian-web 中全部保留（签到、宗门丹
 
 机器人自动化（详见 [xiuxian-web README](xiuxian-web/README.md)）：
 
-- **状态驱动的每日流程**：启动时和定时任务执行前查询「日常」，只补做未完成项目；普通流程直接使用首次查询结果，不重复发送「日常」。
+- **状态驱动的每日流程**：根据「日常」面板补做已启用且未完成的项目，在任务改变状态后按需复核。日常和冷却功能可分别开关。
 - **冷却类任务**：游历感悟、灵田收取、被传功按冷却时间自动调度；灵田成熟、灵界离线储存接近上限等游戏推送即时响应。
 - **长任务恢复**：悬赏令、秘境探索等任务支持结束提醒、超时结算和重启恢复；结算后确认日常完成且空闲时恢复 `default_state`（闭关 / 宗门闭关）。
 - **秘域按钮与自动赠送**：解析 LLBot 键盘段，通过 OneBotButtonBridge 完成秘域选区、备药和赠送确认。
 - **验证码处理**：接入 AI 多 provider 交叉识别表情验证码，失败转管理员人工处理，验证期间暂停新指令。
 - **坊市巡查与药材上架**：按游戏内收藏物品检查装备和技能，按轮次通知管理员；管理员发送 `/药材` 自动解析背包并按均价逐个上架坊市。
 - **群聊管理员指令**：管理员可直接在 QQ 群里开关监控/双修/传功提醒、触发药材上架，无需打开网页。
-- **Web 控制台**：登录/CSRF/审计日志、admin 与 viewer 角色、配置版本化保存（乐观锁）、受控运行操作，敏感配置加密存储、页面脱敏展示。
+- **Vue 控制台**：按功能域导航，可查看最近一次日常面板和受控操作结果。FastAPI 提供 JSON 接口并托管前端资源。
 
 ## 仓库结构
 
@@ -39,8 +39,8 @@ xiaoxiao-llbot/
 │   ├── requirements.txt
 │   ├── migrations/           # MySQL 结构迁移脚本
 │   ├── run.py
-│   ├── templates/ static/
-│   └── app/                  # Web 控制台 + 机器人业务（迁移自 SnowLuma-web）
+│   ├── frontend/             # Vue 控制台源码，部署时构建
+│   └── app/                  # FastAPI 接口与机器人业务
 ├── OneBotButtonBridge/       # LLBot 插件：补回原生键盘数据，提供按钮点击 action
 └── LogCatch/                 # 事件采集工具：保存目标群原始事件
 ```
@@ -50,8 +50,13 @@ xiaoxiao-llbot/
 ```powershell
 # 1. 部署 LLBot，OneBot WebSocket 连接设置中使用「数组」消息格式
 # 2. 通过 LLBot WebUI「插件 → 本地安装」安装并启用 OneBotButtonBridge
-# 3. 部署 xiuxian-web
-cd xiuxian-web
+# 3. 在部署环境用 frontend/.nvmrc 指定的 Node 版本构建 Vue
+cd xiuxian-web/frontend
+npm ci
+npm run typecheck
+npm run build
+cd ..
+# 4. 初始化并运行 Python 服务
 py -3.11 -m venv .venv
 .venv\Scripts\pip install -r requirements.txt
 Copy-Item .env.example .env
@@ -61,7 +66,7 @@ Copy-Item .env.example .env
 .venv\Scripts\python run.py                  # 启动，浏览器访问 http://127.0.0.1:8800
 ```
 
-登录网页后在「连接配置」填写 LLBot 的 WebSocket 地址、群号等，再到「运行控制」启动机器人。云服务器/宝塔面板部署见 [DEPLOY_BAOTA.md](xiuxian-web/DEPLOY_BAOTA.md)，完整说明见 [xiuxian-web/README.md](xiuxian-web/README.md)。
+登录网页后在「系统设置 → 连接配置」填写 LLBot 的 WebSocket 地址、群号等，再到「总览」启动机器人。云服务器/宝塔面板部署见 [DEPLOY_BAOTA.md](xiuxian-web/DEPLOY_BAOTA.md)，功能说明见 [xiuxian-web/README.md](xiuxian-web/README.md)。
 
 ## 从 SnowLuma-web 迁移
 

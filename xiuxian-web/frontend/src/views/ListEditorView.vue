@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ElTimePicker } from 'element-plus'
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { api, errorMessage } from '../api'
@@ -152,7 +153,7 @@ function setDualTime(value: string | null) {
         </div>
       </div>
     </section>
-    <section class="content-panel list-panel" :aria-busy="busy">
+    <section :id="listKey" class="content-panel list-panel" :aria-busy="busy">
       <div class="panel-heading"><div><h2>条目</h2><p>{{ items.length }} 项</p></div>
         <el-button @click="addItem">添加条目</el-button></div>
 

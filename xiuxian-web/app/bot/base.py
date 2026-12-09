@@ -43,6 +43,9 @@ class BaseMixin:
         # 验证码状态：验证码期间暂停新指令，原指令等待人工验证后继续
         self._captcha_until = 0.0
         self._last_captcha_notify = None
+        self._captcha_started_at = None
+        self._captcha_expires_at = None
+        self._captcha_last_reason = None
         self._captcha_cleared = asyncio.Event()
         self._captcha_cleared.set()
         self._captcha_ai = CaptchaAI(cfg)

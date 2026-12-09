@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import { api, errorMessage } from '../api'
+import { api, ApiError, errorMessage } from '../api'
+import { formatTime } from '../format'
 import { useRuntime } from '../stores/runtime'
 
 interface Provider {
@@ -25,12 +26,15 @@ const mainValues = ref<Record<string, any>>({})
 const settings = ref({ enabled: true, timeout: 60, confidence_threshold: 0.8, click_action: 'click_inline_keyboard_button' })
 const providers = ref<Provider[]>([])
 const pending = computed(() => !!runtime.status?.captcha_pending)
+const captchaStatus = computed(() => runtime.status?.captcha)
+const conflict = ref(false)
 
 onMounted(load)
 
 async function load() {
   busy.value = true
   error.value = ''
+  conflict.value = false
   try {
     const [main, captcha, list] = await Promise.all([
       api<{ version: number; values: Record<string, any> }>('/api/config/main'),
@@ -58,16 +62,26 @@ async function saveSettings() {
   busy.value = true
   error.value = ''
   try {
-    const mainResult = await api<{ version: number }>('/api/config/main', 'PUT', {
-      version: mainVersion.value,
+    if (captchaVersion.value !== mainVersion.value) {
+      conflict.value = true
+      return
+    }
+    const previous = captchaVersion.value
+    const captcha = await api<{ version: number }>('/api/config/captcha/settings', 'PUT', {
+      version: previous, values: settings.value,
+    })
+    advanceVersion(previous, captcha.version)
+    const main = await api<{ version: number }>('/api/config/main', 'PUT', {
+      version: captcha.version,
       values: { captcha_notify_mode: mainValues.value.captcha_notify_mode },
+    }).catch(cause => {
+      throw new ApiError(cause instanceof ApiError ? cause.status : 500, 'notify_save_failed',
+        '识别设置已保存，通知方式保存失败。' + errorMessage(cause), null)
     })
-    await api('/api/config/captcha/settings', 'PUT', {
-      version: mainResult.version, values: settings.value,
-    })
+    advanceVersion(captcha.version, main.version)
     ElMessage.success('验证码设置已保存')
-    await load()
   } catch (cause) {
+    conflict.value = cause instanceof ApiError && cause.status === 409
     error.value = errorMessage(cause)
   } finally {
     busy.value = false
@@ -78,12 +92,18 @@ async function saveProviders() {
   busy.value = true
   error.value = ''
   try {
-    await api('/api/config/lists/captcha-providers', 'PUT', {
-      version: providersVersion.value, items: providers.value,
+    const previous = providersVersion.value
+    const result = await api<{ version: number }>('/api/config/lists/captcha-providers', 'PUT', {
+      version: previous, items: providers.value,
     })
+    advanceVersion(previous, result.version)
+    const list = await api<{ version: number; items: Omit<Provider, 'api_key'>[] }>(
+      '/api/config/lists/captcha-providers')
+    providersVersion.value = list.version
+    providers.value = list.items.map(item => ({ ...item, api_key: '' }))
     ElMessage.success('服务商列表已保存')
-    await load()
   } catch (cause) {
+    conflict.value = cause instanceof ApiError && cause.status === 409
     error.value = errorMessage(cause)
   } finally {
     busy.value = false
@@ -92,6 +112,12 @@ async function saveProviders() {
 
 function removeProvider(index: number) {
   providers.value.splice(index, 1)
+}
+
+function advanceVersion(previous: number, next: number) {
+  for (const version of [mainVersion, captchaVersion, providersVersion]) {
+    if (version.value === previous) version.value = next
+  }
 }
 </script>
 
@@ -104,11 +130,23 @@ function removeProvider(index: number) {
       </span>
     </div>
     <div v-if="error" class="notice notice-error" role="alert">{{ error }}</div>
+    <div v-if="conflict" class="notice notice-warning" role="status">
+      配置版本已变化。当前输入仍保留，重新读取会替换本页草稿。
+      <el-button link @click="load">重新读取</el-button>
+    </div>
     <div v-if="pending" class="notice notice-warning">
       机器人正在等待验证。请前往 QQ 群处理验证码，通过后自动恢复任务。
     </div>
+    <section class="content-panel" aria-label="验证码状态">
+      <dl class="runtime-details">
+        <div><dt>开始时间</dt><dd>{{ formatTime(captchaStatus?.started_at) }}</dd></div>
+        <div><dt>到期时间</dt><dd>{{ formatTime(captchaStatus?.expires_at) }}</dd></div>
+        <div><dt>最近通知原因</dt><dd>{{ captchaStatus?.last_reason ?? '—' }}</dd></div>
+        <div><dt>通知接收人</dt><dd>{{ mainValues.admin_qq ? '已配置' : '未配置' }}</dd></div>
+      </dl>
+    </section>
 
-    <section class="content-panel">
+    <section id="captcha-settings" class="content-panel">
       <div class="panel-heading"><div><h2>识别与通知</h2><p>识别失败会转入 QQ 人工处理。</p></div></div>
       <div class="field-grid">
         <div class="field-row"><div class="field-copy"><label>AI 识别</label><small>关闭后验证码直接交给人工处理。</small></div>
@@ -125,11 +163,12 @@ function removeProvider(index: number) {
           <el-input id="click-action" v-model="settings.click_action" /></div>
       </div>
       <div class="panel-actions">
-        <el-button class="primary-button" type="primary" :loading="busy" @click="saveSettings">保存验证码设置</el-button>
+        <el-button class="primary-button" type="primary" :disabled="!captchaVersion || conflict"
+                   :loading="busy" @click="saveSettings">保存验证码设置</el-button>
       </div>
     </section>
 
-    <section class="content-panel">
+    <section id="captcha-providers" class="content-panel">
       <div class="panel-heading"><div><h2>AI 服务商</h2><p>密钥只显示脱敏状态。留空表示保留已存密钥。</p></div>
         <el-button @click="addProvider">添加服务商</el-button></div>
       <div v-if="!providers.length" class="empty-state">尚未配置服务商。</div>
@@ -151,7 +190,7 @@ function removeProvider(index: number) {
           </div>
         </article>
       </div>
-      <div class="panel-actions"><el-button class="primary-button" type="primary" :loading="busy"
+      <div class="panel-actions"><el-button class="primary-button" type="primary" :disabled="!providersVersion || conflict" :loading="busy"
                                             @click="saveProviders">保存服务商</el-button></div>
     </section>
   </section>

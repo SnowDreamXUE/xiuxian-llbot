@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { api } from '../api'
+import { useSession } from './session'
 
 export interface FeatureStatus {
   enabled: boolean
@@ -18,6 +19,7 @@ export interface RuntimeStatus {
   self_qq?: string | number
   self_name?: string
   captcha_pending?: boolean
+  captcha?: { started_at: string | null; expires_at: string | null; last_reason: string | null }
   secret_realm_active?: boolean
   herb_listing_active?: boolean
   runtime_switches: Record<string, boolean>
@@ -48,16 +50,29 @@ export interface OperationRecord {
   status: string
   started_at: string | null
   finished_at: string | null
-  result: unknown
+  result: { message?: string; reason?: string; completed?: boolean; status?: string } | null
   error: string | null
 }
 
 const taskNames: Record<string, string> = {
   checkin: '修仙签到', pill: '宗门丹药领取', sect: '宗门任务', bounty: '悬赏令',
   realm: '秘境与秘域', youlai: '游历感悟', farm: '灵田收取', beichuangong: '被传功提醒',
+  'start-bot': '启动机器人', 'stop-bot': '停止机器人', daily: '每日流程',
+  nightly: '晚间查漏', explore: '秘境与秘域', herb: '药材上架',
+}
+
+export function featureState(feature?: FeatureStatus) {
+  if (!feature) return '待采集'
+  if (feature.state === 'not_applicable') return '不适用'
+  if (!feature.enabled) return '已关闭'
+  return {
+    done: '已完成', ready: '待执行', cooldown: '冷却中',
+    in_progress: '进行中', unknown: '待识别',
+  }[feature.state]
 }
 
 export const useRuntime = defineStore('runtime', () => {
+  const session = useSession()
   const status = ref<RuntimeStatus | null>(null)
   const operations = ref<OperationRecord[]>([])
   const lastError = ref('')
@@ -71,9 +86,14 @@ export const useRuntime = defineStore('runtime', () => {
       controller?.abort()
       controller = new AbortController()
       try {
-        status.value = await api<RuntimeStatus>('/api/v1/status', 'GET', undefined, controller.signal)
+        const signal = controller.signal
+        const snapshot = await api<RuntimeStatus>('/api/status', 'GET', undefined, signal)
+        if (signal.aborted) return
+        status.value = snapshot
         lastError.value = ''
-        await refreshOperations()
+        if (session.user?.role === 'admin') {
+          await refreshOperations(signal)
+        }
       } catch (error) {
         if (!(error instanceof DOMException && error.name === 'AbortError')) {
           lastError.value = error instanceof Error ? error.message : '状态更新失败'
@@ -85,10 +105,10 @@ export const useRuntime = defineStore('runtime', () => {
     return refreshPromise
   }
 
-  async function refreshOperations() {
+  async function refreshOperations(signal: AbortSignal) {
     try {
-      const result = await api<{ items: OperationRecord[] }>('/api/operations')
-      operations.value = result.items
+      const result = await api<{ items: OperationRecord[] }>('/api/operations', 'GET', undefined, signal)
+      if (!signal.aborted) operations.value = result.items
     } catch {
       // Keep the last operation snapshot while the status endpoint is unavailable.
     }
@@ -98,6 +118,7 @@ export const useRuntime = defineStore('runtime', () => {
     let active = true
     const schedule = () => {
       if (!active || document.hidden) return
+      window.clearTimeout(timer)
       timer = window.setTimeout(async () => {
         await refresh()
         schedule()
@@ -109,11 +130,12 @@ export const useRuntime = defineStore('runtime', () => {
         controller?.abort()
       } else {
         window.clearTimeout(timer)
-        void refresh().finally(schedule)
+        void refresh().then(() => active && !document.hidden && controller?.signal.aborted
+          ? refresh() : undefined).finally(schedule)
       }
     }
     document.addEventListener('visibilitychange', onVisibility)
-    void refresh().finally(schedule)
+    if (!document.hidden) void refresh().finally(schedule)
     return () => {
       active = false
       window.clearTimeout(timer)
@@ -124,7 +146,7 @@ export const useRuntime = defineStore('runtime', () => {
 
   async function submit(action: string, feature = false) {
     const path = feature ? '/api/operations/feature/' + action : '/api/operations/' + action
-    const result = await api<{ operation_id?: string; status?: string }>(path, 'POST')
+    const result = await api<{ operation_id?: string; status?: string; result?: unknown; reason?: string }>(path, 'POST')
     await refresh()
     return result
   }
@@ -146,11 +168,12 @@ export const useRuntime = defineStore('runtime', () => {
   }
 
   function reset() {
+    controller?.abort()
     status.value = null
     operations.value = []
     lastError.value = ''
   }
 
-  return { status, operations, lastError, refresh, refreshOperations,
+  return { status, operations, lastError, refresh,
     startPolling, submit, waitFor, labelFor, reset }
 })

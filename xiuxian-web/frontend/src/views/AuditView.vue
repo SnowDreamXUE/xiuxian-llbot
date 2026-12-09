@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ElPagination, ElTable, ElTableColumn } from 'element-plus'
 import { onMounted, ref } from 'vue'
 import { api, errorMessage } from '../api'
 import { formatTime } from '../format'

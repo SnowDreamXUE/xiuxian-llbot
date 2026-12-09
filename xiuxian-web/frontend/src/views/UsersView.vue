@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ElDialog, ElForm, ElFormItem, ElTable, ElTableColumn } from 'element-plus'
 import { onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { api, errorMessage } from '../api'

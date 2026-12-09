@@ -293,6 +293,7 @@ class BotRuntime:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         self.bot._cooldown_tasks.clear()
+        self.bot._clear_captcha_state()
         # Any queued work was selected against the previous character or group.
         while not self._scheduled.empty():
             self._scheduled.get_nowait()
@@ -406,6 +407,13 @@ class BotRuntime:
             "self_qq": self.cfg.get("self_qq"),
             "self_name": self.cfg.get("self_name") or "",
             "captcha_pending": not self.bot._captcha_cleared.is_set(),
+            "captcha": {
+                "started_at": (self.bot._captcha_started_at.isoformat()
+                               if self.bot._captcha_started_at else None),
+                "expires_at": (self.bot._captcha_expires_at.isoformat()
+                               if self.bot._captcha_expires_at else None),
+                "last_reason": self.bot._captcha_last_reason,
+            },
             "secret_realm_active": self.bot._secret_realm_active,
             "herb_listing_active": self.bot._herb_listing_active,
             "runtime_switches": switches,

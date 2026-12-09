@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { errorMessage } from '../api'
 import { useSession } from '../stores/session'
 
 const session = useSession()
 const router = useRouter()
+const route = useRoute()
 const username = ref('')
 const password = ref('')
 const busy = ref(false)
@@ -17,7 +18,10 @@ async function login() {
   error.value = ''
   try {
     await session.login(username.value, password.value)
-    await router.replace(session.user?.must_change_password ? '/profile' : '/')
+    const next = route.query.next
+    const target = typeof next === 'string' && /^\/(?![\/\\])/.test(next)
+      && router.resolve(next).path !== '/login' ? next : '/'
+    await router.replace(session.user?.must_change_password ? '/profile' : target)
   } catch (cause) {
     error.value = errorMessage(cause)
     ElMessage.error(error.value)

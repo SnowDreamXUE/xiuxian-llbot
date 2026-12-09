@@ -1,15 +1,16 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { useSession } from './stores/session'
 import AppShell from './layouts/AppShell.vue'
-import LoginView from './views/LoginView.vue'
-import DashboardView from './views/DashboardView.vue'
-import ConfigDomainView from './views/ConfigDomainView.vue'
-import ListEditorView from './views/ListEditorView.vue'
-import CaptchaView from './views/CaptchaView.vue'
-import HerbView from './views/HerbView.vue'
-import UsersView from './views/UsersView.vue'
-import AuditView from './views/AuditView.vue'
-import ProfileView from './views/ProfileView.vue'
+
+const LoginView = () => import('./views/LoginView.vue')
+const DashboardView = () => import('./views/DashboardView.vue')
+const ConfigDomainView = () => import('./views/ConfigDomainView.vue')
+const ListEditorView = () => import('./views/ListEditorView.vue')
+const CaptchaView = () => import('./views/CaptchaView.vue')
+const HerbView = () => import('./views/HerbView.vue')
+const UsersView = () => import('./views/UsersView.vue')
+const AuditView = () => import('./views/AuditView.vue')
+const ProfileView = () => import('./views/ProfileView.vue')
 
 const adminMeta = { requiresAuth: true, requiresAdmin: true }
 
@@ -17,6 +18,22 @@ export const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
   routes: [
     { path: '/login', component: LoginView, meta: { guestOnly: true } },
+    {
+      path: '/settings/lists',
+      redirect: to => {
+        const destinations: Record<string, string> = {
+          '#gift-whitelist': '/extend/gift',
+          '#custom-commands': '/custom-commands',
+          '#captcha-settings': '/captcha',
+          '#captcha-providers': '/captcha',
+        }
+        return { path: destinations[to.hash] ?? '/dual', hash: to.hash }
+      },
+    },
+    { path: '/settings/connection', redirect: '/system/connection' },
+    { path: '/settings/tasks', redirect: '/daily/tasks' },
+    { path: '/operations', redirect: '/' },
+    { path: '/password', redirect: '/profile' },
     {
       path: '/', component: AppShell, meta: { requiresAuth: true },
       children: [
@@ -39,7 +56,7 @@ export const router = createRouter({
     },
     { path: '/:pathMatch(.*)*', redirect: '/' },
   ],
-  scrollBehavior: () => ({ top: 0, behavior: 'smooth' }),
+  scrollBehavior: to => to.hash ? { el: to.hash, top: 80 } : { top: 0 },
 })
 
 router.beforeEach(async to => {
@@ -52,7 +69,9 @@ router.beforeEach(async to => {
     }
   }
   if (to.meta.guestOnly) return session.user ? '/' : true
-  if (to.meta.requiresAuth && !session.user) return '/login'
+  if (to.meta.requiresAuth && !session.user) {
+    return { path: '/login', query: { next: to.fullPath } }
+  }
   if (session.user?.must_change_password && to.path !== '/profile') return '/profile'
   if (to.meta.requiresAdmin && session.user?.role !== 'admin') return '/'
   return true

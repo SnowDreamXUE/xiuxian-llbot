@@ -2,10 +2,12 @@
 """消息接收：群消息路由、管理员指令、验证码与离线储存提醒处理。"""
 
 import asyncio
+from datetime import timedelta
 import logging
 import re
 import time
 from ..captcha import CaptchaError, extract_challenge
+from ..tz import now as business_now
 from ..parsers import (
     get_message_text,
 )
@@ -393,6 +395,7 @@ class MessagingMixin:
             logger.warning("验证码仍未人工处理（%s）：%s", reason, text[:60].replace("\n", " "))
             return
         self._last_captcha_notify = now
+        self._captcha_last_reason = reason.split("：", 1)[0]
         logger.error("遇到表情验证码（%s），需人工点击：%s", reason, text[:80].replace("\n", " "))
         admin = self.cfg.get("admin_qq")
         if not admin:
@@ -407,6 +410,10 @@ class MessagingMixin:
     def _arm_captcha_expiry(self):
         """启动（或重启）验证码人工处理超时看门狗。"""
         self._cancel_captcha_expiry()
+        current = business_now()
+        if self._captcha_started_at is None:
+            self._captcha_started_at = current
+        self._captcha_expires_at = current + timedelta(seconds=CAPTCHA_BLOCK_SECONDS)
         self._captcha_expire_task = self._spawn(self._expire_pending_captcha())
 
     def _cancel_captcha_expiry(self):
@@ -420,6 +427,8 @@ class MessagingMixin:
         self._cancel_captcha_expiry()
         self._captcha_until = 0.0
         self._last_captcha_notify = None
+        self._captcha_started_at = None
+        self._captcha_expires_at = None
         self._captcha_cleared.set()
 
     async def _expire_pending_captcha(self):

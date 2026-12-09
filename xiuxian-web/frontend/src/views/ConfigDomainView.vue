@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import { api, errorMessage } from '../api'
-import { useRuntime } from '../stores/runtime'
+import { api, ApiError, errorMessage } from '../api'
+import { formatTime } from '../format'
+import { featureState, useRuntime } from '../stores/runtime'
 
 interface Field {
   name: string
@@ -25,6 +26,7 @@ const version = ref(0)
 const busy = ref(false)
 const error = ref('')
 const saved = ref('')
+const conflict = ref(false)
 const secretDraft = ref('')
 const clearSecret = ref(false)
 
@@ -69,6 +71,7 @@ const runtimeValue = computed(() => {
 })
 const runtimeLabel = computed(() => props.domain === 'market' ? '坊市监控'
   : props.domain === 'cooldown' ? '被传功提醒' : '')
+const panel = computed(() => runtime.status?.daily_panel)
 const applyLabel = (mode?: string) => ({
   'controlled-reconnect': '保存后受控重连',
   'web-restart': 'Web 服务重启后生效',
@@ -81,6 +84,7 @@ onMounted(load)
 async function load() {
   busy.value = true
   error.value = ''
+  conflict.value = false
   try {
     const [schemaResult, configResult] = await Promise.all([
       api<{ fields: Field[] }>('/api/schema'),
@@ -126,9 +130,7 @@ async function save() {
     ElMessage.success(saved.value)
   } catch (cause) {
     error.value = errorMessage(cause)
-    if ((cause as { status?: number }).status === 409) {
-      saved.value = '配置版本已变化。你的输入仍保留，请刷新后重新核对。'
-    }
+    conflict.value = cause instanceof ApiError && cause.status === 409
   } finally {
     busy.value = false
   }
@@ -141,10 +143,12 @@ async function run(action: string, feature = false) {
     const accepted = await runtime.submit(action, feature)
     if (accepted.operation_id) {
       const result = await runtime.waitFor(accepted.operation_id)
-      if (result.status === 'success') ElMessage.success(runtime.labelFor(result.task) + '已完成')
+      if (result.status === 'success') {
+        ElMessage.success(result.result?.message ?? runtime.labelFor(result.task) + '已完成')
+      }
       else ElMessage.warning(result.error || '操作未完成')
     } else {
-      ElMessage.success('操作已完成')
+      ElMessage.success(typeof accepted.result === 'string' ? accepted.result : '操作已完成')
     }
   } catch (cause) {
     error.value = errorMessage(cause)
@@ -171,6 +175,10 @@ function operationLabel(action: string) {
 
     <div v-if="error" class="notice notice-error" role="alert">{{ error }}</div>
     <div v-if="saved" class="notice notice-success" role="status">{{ saved }}</div>
+    <div v-if="conflict" class="notice notice-warning" role="status">
+      当前输入仍保留，重新读取会替换本页草稿。
+      <el-button link @click="load">重新读取</el-button>
+    </div>
 
     <section class="content-panel config-panel" :aria-busy="busy">
       <div class="panel-heading"><div><h2>配置</h2><p>修改后保存，变更只覆盖本页字段。</p></div></div>
@@ -179,7 +187,9 @@ function operationLabel(action: string) {
         <template v-for="field in selectedFields" :key="field.name">
           <div class="field-row" :class="{ 'field-wide': field.type === 'secret' || field.name === 'ws_url' }">
             <div class="field-copy">
-              <label :for="'field-' + field.name">{{ field.label }}</label>
+              <label :for="'field-' + field.name">
+                {{ field.name === 'default_state' ? '任务完成后的角色状态' : field.label }}
+              </label>
               <small v-if="field.desc">{{ field.desc }}</small>
               <small class="apply-label">{{ applyLabel(field.apply_mode) }}</small>
             </div>
@@ -189,7 +199,7 @@ function operationLabel(action: string) {
               <el-select v-else-if="field.choices" :id="'field-' + field.name"
                          v-model="values[field.name]" class="control-input">
                 <el-option v-for="choice in field.choices" :key="choice" :label="choice" :value="choice" />
-                <el-option v-if="field.type === 'enum_nullable'" label="关闭自动探索" :value="null" />
+                <el-option v-if="field.type === 'enum_nullable'" label="尚未选择" value="" />
               </el-select>
               <div v-else-if="field.type === 'secret'" class="secret-field">
                 <el-input v-model="secretDraft" type="password" show-password autocomplete="new-password"
@@ -208,7 +218,8 @@ function operationLabel(action: string) {
         </template>
       </div>
       <div class="panel-actions">
-        <el-button class="primary-button" type="primary" :loading="busy" @click="save">保存配置</el-button>
+        <el-button class="primary-button" type="primary" :disabled="!version || conflict"
+                   :loading="busy" @click="save">保存配置</el-button>
         <span v-if="domain === 'advanced'">日志路径和保留天数在 Web 服务重启后生效。</span>
       </div>
     </section>
@@ -216,14 +227,32 @@ function operationLabel(action: string) {
     <section v-if="page.features?.length || page.actions?.length" class="content-panel action-panel">
       <div class="panel-heading"><div><h2>运行操作</h2><p>单项任务会先读取最新面板状态。</p></div>
         <span v-if="runtimeLabel" class="runtime-state-line">
-          当前{{ runtimeLabel }}{{ runtimeValue ? '已开启' : '已关闭' }}
+          当前{{ runtimeLabel }}{{ runtimeValue === undefined ? '状态未知' : runtimeValue ? '已开启' : '已关闭' }}
         </span>
+      </div>
+      <p v-if="domain === 'realm' && runtime.status?.secret_realm_active">探索或手动接管正在执行。</p>
+      <div v-if="page.features?.length" class="feature-list">
+        <div v-for="feature in page.features" :key="feature" class="feature-line">
+          <span class="feature-status-mark" :class="'state-' + panel?.features?.[feature]?.state"></span>
+          <span class="feature-name">{{ runtime.labelFor(feature) }}</span>
+          <small>{{ featureState(panel?.features?.[feature]) }}
+            <template v-if="panel?.features?.[feature]?.cooldown_until">
+              · 至 {{ formatTime(panel.features[feature].cooldown_until) }}
+            </template>
+            <template v-if="panel?.state === 'stale'"> · 快照已过期</template>
+          </small>
+        </div>
       </div>
       <div class="action-row">
         <el-button v-for="action in page.actions ?? []" :key="action"
-                   :loading="busy" @click="run(action)">{{ operationLabel(action) }}</el-button>
-        <el-button v-for="feature in page.features ?? []" :key="feature"
-                   :loading="busy" @click="run(feature, true)">执行{{ runtime.labelFor(feature) }}</el-button>
+                   :loading="busy" :disabled="!runtime.status?.online"
+                   @click="run(action)">{{ operationLabel(action) }}</el-button>
+        <template v-if="domain !== 'realm'">
+          <el-button v-for="feature in page.features ?? []" :key="feature"
+                     :loading="busy" :disabled="!runtime.status?.online || (domain === 'cooldown'
+                       && (panel?.state !== 'fresh' || panel.features?.[feature]?.state !== 'ready'))"
+                     @click="run(feature, true)">执行{{ runtime.labelFor(feature) }}</el-button>
+        </template>
       </div>
     </section>
   </section>

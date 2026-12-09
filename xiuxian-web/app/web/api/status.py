@@ -12,6 +12,7 @@ from .common import current_user, success
 router = APIRouter(tags=["status"])
 
 
+@router.get("/api/status")
 @router.get("/api/v1/status")
 async def status(request: Request, db: Session = Depends(get_db),
            user=Depends(current_user)):
