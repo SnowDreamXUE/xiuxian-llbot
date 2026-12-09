@@ -13,6 +13,7 @@ from datetime import timedelta
 
 from ..bot import XiuxianBot
 from ..log_setup import setup_logging
+from ..bot.orchestrator import FEATURES, orchestrator
 from ..tz import naive_now
 
 logger = logging.getLogger("xiuxian")
@@ -24,6 +25,9 @@ RETRY_INTERVAL = 300
 # 热加载安全的字段（列表/开关/数值）；连接类字段变更需要受控重连
 HOT_RELOAD_FIELDS = (
     "default_state", "realm_type", "master_qq", "daily_hour",
+    "task_checkin_enabled", "task_pill_enabled", "task_sect_enabled",
+    "task_bounty_enabled", "task_realm_enabled", "task_youlai_enabled",
+    "task_farm_enabled", "task_beichuangong_enabled",
     "dual_cultivation", "dual_time", "send_interval", "api_timeout",
     "reply_timeout", "captcha_ai_enabled", "captcha_click_action",
     "reconnect_initial_seconds", "reconnect_max_seconds",
@@ -66,17 +70,15 @@ class BotRuntime:
         self.on_event = on_event or (lambda kind, summary: None)
         self._ws_task: asyncio.Task | None = None
         self._scheduler_task: asyncio.Task | None = None
+        self._scheduled_worker: asyncio.Task | None = None
+        self._post_connect_task: asyncio.Task | None = None
+        self._scheduler_wake = asyncio.Event()
+        self._scheduled = asyncio.Queue()
         self._ops: dict[str, asyncio.Task] = {}
         self._stopped = False
-        self._last_schedule_log = 0.0
         self.errors = _RecentErrorsHandler()
         logging.getLogger("xiuxian").addHandler(self.errors)
-        # 运行值（与持久默认值分开建模）
-        self.runtime_switches = {
-            "market_monitor": False,   # 启动时由 start() 按默认值开启
-            "dual_cultivation": bool(cfg.get("dual_cultivation")),
-            "beichuangong": bool(cfg.get("master_qq")),
-        }
+        self._restart_task: asyncio.Task | None = None
 
     # ---------- 生命周期 ----------
 
@@ -89,8 +91,9 @@ class BotRuntime:
             self.cfg["group_id"], self.cfg["self_qq"], self.cfg["ws_url"],
         )
         self.on_event("lifecycle", "机器人连接启动")
-        asyncio.create_task(self._post_connect_flow())
+        self._post_connect_task = asyncio.create_task(self._post_connect_flow())
         self._scheduler_task = asyncio.create_task(self._scheduler_loop())
+        self._scheduled_worker = asyncio.create_task(self._run_scheduled())
 
     async def _post_connect_flow(self):
         """连接在线后：登录号校正 → 稳定等待 → 通用指令循环 → 立即每日流程 → 坊市默认。"""
@@ -113,10 +116,15 @@ class BotRuntime:
             logger.info("等待 5 秒让连接稳定后开始挂机流程")
             await asyncio.sleep(5)
             self.bot._spawn(self.bot.custom_commands_loop())
-            await self.run_with_retries(self.bot.run_daily, "每日流程")
+            try:
+                await self._run_op("每日流程", lambda: self.run_with_retries(
+                    lambda: self.bot.run_daily("startup"), "启动每日流程"))
+            except OperationBusy:
+                logger.info("启动流程发现已有日常操作")
+            except Exception:
+                logger.exception("启动日常执行失败")
             if self.cfg.get("market_monitor", True):
                 await self.bot.set_market_monitor(True)
-                self.runtime_switches["market_monitor"] = True
             else:
                 logger.info("坊市监控未开启（配置 market_monitor=false）")
         except asyncio.CancelledError:
@@ -132,8 +140,14 @@ class BotRuntime:
             task.cancel()
         for task in list(self.bot._bg_tasks):
             task.cancel()
-        if self._scheduler_task:
-            self._scheduler_task.cancel()
+        lifecycle_tasks = [
+            task for task in (self._scheduler_task, self._scheduled_worker,
+                              self._post_connect_task, self._restart_task)
+            if task is not None
+        ]
+        for task in lifecycle_tasks:
+            task.cancel()
+        await asyncio.gather(*lifecycle_tasks, return_exceptions=True)
         if self.bot._bg_tasks:
             await asyncio.gather(*self.bot._bg_tasks, return_exceptions=True)
         for name, task in list(self._ops.items()):
@@ -145,6 +159,7 @@ class BotRuntime:
             with contextlib.suppress(asyncio.CancelledError):
                 await self._ws_task
         self.on_event("lifecycle", "机器人已停止")
+        logging.getLogger("xiuxian").removeHandler(self.errors)
 
     @staticmethod
     async def run_with_retries(fn, description: str,
@@ -152,59 +167,77 @@ class BotRuntime:
         """执行可恢复的定时流程，失败后按固定间隔重试（旧版策略）。"""
         for attempt in range(1, attempts + 1):
             try:
-                await fn()
-                return
+                return await fn()
             except asyncio.CancelledError:
                 raise
             except Exception:
                 logger.exception("%s异常（第 %d 次尝试）", description, attempt)
                 if attempt < attempts:
                     await asyncio.sleep(RETRY_INTERVAL)
+                else:
+                    raise
 
     # ---------- 调度器（Asia/Shanghai） ----------
 
     async def _scheduler_loop(self):
-        schedule_items = [
-            (int(self.cfg.get("daily_hour", 8)), 0,
-             self.bot.run_daily, "每日流程"),
-            (12, 31, self.bot.explore_secret_realm, "秘境探索"),
-            (22, 0, self.bot.nightly_check, "晚间查漏"),
-            (int(self.cfg["dual_time"][:2]), int(self.cfg["dual_time"][3:5]),
-             self.bot.run_dual_cultivation, "双修"),
-        ]
-        if not self.cfg.get("dual_cultivation", False):
-            logger.info("双修默认关闭（dual_cultivation=false），"
-                        "可通过管理员指令或网页开启")
+        date = naive_now().date()
+        fired = set()
+        previous = naive_now()
         while not self._stopped:
+            current = naive_now()
+            midnight = current.replace(hour=0, minute=0, second=0, microsecond=0)
+            if current.date() != date:
+                date = current.date()
+                fired.clear()
+            dual_hour, dual_minute = map(int, self.cfg["dual_time"].split(":"))
+            schedule = (
+                (self.cfg.get("daily_hour", 8), 0, "每日流程",
+                 self.bot.run_daily),
+                (12, 31, "秘境探索", self._scheduled_explore),
+                (22, 0, "晚间查漏", self.bot.nightly_check),
+                (dual_hour, dual_minute, "双修", self.bot.run_dual_cultivation),
+            )
+            next_target = midnight + timedelta(days=1)
+            for hour, minute, name, handler in schedule:
+                target = midnight.replace(hour=hour, minute=minute)
+                if name in fired:
+                    continue
+                if previous < target <= current:
+                    fired.add(name)
+                    self._scheduled.put_nowait((date, name, handler))
+                elif target > current:
+                    next_target = min(next_target, target)
+            previous = current
+            self._scheduler_wake.clear()
             try:
-                now = naive_now()
-                upcoming = []
-                for hour, minute, fn, description in schedule_items:
-                    target = now.replace(hour=hour, minute=minute,
-                                         second=0, microsecond=0)
-                    if target <= now:
-                        target += timedelta(days=1)
-                    upcoming.append((target, fn, description))
-                next_target, next_fn, next_description = min(
-                    upcoming, key=lambda item: item[0])
-                wait_seconds = (next_target - naive_now()).total_seconds()
-                if time.monotonic() - self._last_schedule_log > 3500:
-                    logger.info(
-                        "下一次执行：%s @ %s（%.1f 小时后）",
-                        next_description,
-                        next_target.strftime("%m-%d %H:%M"),
-                        wait_seconds / 3600,
-                    )
-                    self._last_schedule_log = time.monotonic()
-                await asyncio.sleep(max(wait_seconds, 0.5))
-                if self._stopped:
-                    return
-                await self.run_with_retries(next_fn, next_description)
-            except asyncio.CancelledError:
-                raise
+                await asyncio.wait_for(
+                    self._scheduler_wake.wait(),
+                    timeout=max(0.05, (next_target - naive_now()).total_seconds()),
+                )
+                previous = naive_now()
+            except TimeoutError:
+                pass
+
+    async def _run_scheduled(self):
+        while True:
+            date, name, handler = await self._scheduled.get()
+            while active := self._active_operation(name):
+                await asyncio.wait({active})
+            if date != naive_now().date():
+                continue
+            try:
+                task = self._run_op(name, lambda: self.run_with_retries(handler, name))
+                await asyncio.wait({task})
+                if not task.cancelled():
+                    task.result()
+            except OperationBusy:
+                logger.info("已有操作进行中，跳过计划项 %s", name)
             except Exception:
-                logger.exception("调度循环异常，10 秒后恢复调度")
-                await asyncio.sleep(10)
+                logger.exception("计划项 %s 重试耗尽", name)
+
+    async def _scheduled_explore(self):
+        if self.cfg.get("task_realm_enabled", True):
+            await self.bot.explore_secret_realm()
 
     # ---------- 配置热更新 ----------
 
@@ -215,6 +248,13 @@ class BotRuntime:
                               if f in CONNECTION_FIELDS]
         self.cfg.update({k: v for k, v in new_cfg.items()})
         self.bot.update_injected_config(new_cfg)
+        if "master_qq" in changed and not new_cfg.get("master_qq"):
+            self.bot.set_beichuangong_enabled(False)
+        if {"daily_hour", "dual_time"}.intersection(changed):
+            self._scheduler_wake.set()
+        if "task_youlai_enabled" in changed and not new_cfg.get(
+                "task_youlai_enabled", True):
+            self.bot._cancel_cooldown_task("youlai")
         self.bot._captcha_ai = type(self.bot._captcha_ai)(self.cfg)
         # debug 开关热生效：直接调整日志级别，无需重启
         if "debug" in changed:
@@ -228,7 +268,12 @@ class BotRuntime:
             logger.warning("连接配置变更（%s），执行受控重连",
                            "、".join(connection_changed))
             self.on_event("config", "连接配置变更，受控重连")
-            asyncio.get_running_loop().create_task(self._restart_ws())
+            self.bot._daily_panel = None
+            if self._restart_task is None or self._restart_task.done():
+                self.bot.client.online.clear()
+                for task in (*self._ops.values(), *self.bot._bg_tasks):
+                    task.cancel()
+                self._restart_task = asyncio.create_task(self._restart_ws())
         else:
             self.on_event(
                 "config", "配置已应用：%s" % ("、".join(changed) or "无字段变更"))
@@ -238,37 +283,68 @@ class BotRuntime:
         """受控重连：取消旧连接任务并重新启动。"""
         old = self._ws_task
         self.bot.client.stop()
-        if old and not old.done():
-            old.cancel()
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await old
+        self.bot.client.online.clear()
+        tasks = {*self._ops.values(), *self.bot._bg_tasks}
+        if self._post_connect_task is not None:
+            tasks.add(self._post_connect_task)
+        if old is not None:
+            tasks.add(old)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        self.bot._cooldown_tasks.clear()
+        self.bot._clear_captcha_state()
+        # Any queued work was selected against the previous character or group.
+        while not self._scheduled.empty():
+            self._scheduled.get_nowait()
+        self.bot._daily_panel = None
+        self.bot._daily_panel_error = None
+        self.bot._drain_queue(self.bot.reply_q)
+        self.bot._drain_queue(self.bot.bounty_done_q)
+        self.bot._drain_queue(self.bot.realm_done_q)
         self.bot.client._stopped = False
         self.bot.client.online.clear()
         self.bot.client.ws = None
         self._ws_task = asyncio.create_task(self.bot.client.run())
+        self._post_connect_task = asyncio.create_task(self._post_connect_flow())
         self.on_event("connect", "WebSocket 受控重连已启动")
 
     # ---------- 受控操作 ----------
 
     def _run_op(self, name: str, coro_factory):
         """启动命名受控任务；同名任务执行中时拒绝（防重复并发）。"""
-        task = self._ops.get(name)
+        if self._stopped or (self._restart_task and not self._restart_task.done()):
+            raise OperationBusy("机器人正在切换连接，请稍后重试")
+        task = self._active_operation(name)
         if task is not None and not task.done():
             raise OperationBusy(f"「{name}」正在执行中，请等待完成")
         self._ops[name] = asyncio.create_task(coro_factory())
         self.on_event("operation", f"手动操作：{name}")
         return self._ops[name]
 
+    def _active_operation(self, name: str):
+        def is_daily(task_name):
+            return (task_name in {"每日流程", "晚间查漏", "秘境探索"}
+                    or task_name.startswith("单项功能:"))
+
+        for running_name, task in self._ops.items():
+            if (not task.done()
+                    and (running_name == name or (is_daily(name) and is_daily(running_name)))):
+                return task
+        return None
+
     def op_state(self, name: str) -> str:
         task = self._ops.get(name)
         if task is None:
             return "idle"
+        if task.cancelled():
+            return "cancelled"
         return "running" if not task.done() else (
             "success" if task.exception() is None else "failed")
 
     def op_result(self, name: str):
         task = self._ops.get(name)
-        if task is None or not task.done():
+        if task is None or not task.done() or task.cancelled():
             return None
         return task.exception()
 
@@ -281,29 +357,34 @@ class BotRuntime:
             self.bot.nightly_check, "手动晚间查漏"))
 
     def explore_secret_realm(self):
-        return self._run_op("秘境探索", lambda: self.run_with_retries(
-            self.bot.explore_secret_realm, "手动秘境探索"))
+        return self.start_feature("realm")
 
     def start_herb_listing(self):
         if self.bot._herb_listing_active:
             raise OperationBusy("药材上架正在执行中")
-        return self._run_op("药材上架", self.bot.run_herb_listing)
+        task = self._run_op("药材上架", self.bot.run_herb_listing)
+        self.bot._herb_listing_active = True
+        task.add_done_callback(lambda _: setattr(self.bot, "_herb_listing_active", False))
+        return task
 
-    def set_market_monitor(self, enabled: bool):
-        async def _run():
-            await self.bot.set_market_monitor(enabled)
-            self.runtime_switches["market_monitor"] = enabled
-        return _run()
+    def start_feature(self, key: str):
+        if key not in FEATURES:
+            raise ValueError(f"未知功能：{key}")
+        return self._run_op(
+            f"单项功能:{key}",
+            lambda: orchestrator.execute_one(self.bot, key, source="web"))
+
+    async def set_market_monitor(self, enabled: bool):
+        await self.bot.set_market_monitor(enabled)
+        return {"enabled": enabled}
 
     async def set_dual_cultivation(self, enabled: bool) -> str:
         result = self.bot.set_dual_cultivation_enabled(enabled)
-        self.runtime_switches["dual_cultivation"] = enabled
         self.on_event("operation", f"双修开关：{result}")
         return result
 
     async def set_beichuangong(self, enabled: bool) -> str:
         result = self.bot.set_beichuangong_enabled(enabled)
-        self.runtime_switches["beichuangong"] = enabled
         self.on_event("operation", f"传功提醒开关：{result}")
         return result
 
@@ -311,17 +392,41 @@ class BotRuntime:
 
     def get_status(self) -> dict:
         client = self.bot.client
+        online = client.online.is_set() and not self._stopped
+        switches = {
+            "market_monitor": bool(self.bot._market_monitor_task
+                                   and not self.bot._market_monitor_task.done()),
+            "dual_cultivation": self.bot._dual_cultivation_enabled,
+            "beichuangong": self.bot._beichuangong_enabled and bool(self.cfg.get("master_qq")),
+        }
         return {
-            "online": client.online.is_set() and not self._stopped,
+            "online": online,
             "stopped": self._stopped,
             "ws_url": self.cfg.get("ws_url", ""),
             "group_id": self.cfg.get("group_id"),
             "self_qq": self.cfg.get("self_qq"),
             "self_name": self.cfg.get("self_name") or "",
             "captcha_pending": not self.bot._captcha_cleared.is_set(),
+            "captcha": {
+                "started_at": (self.bot._captcha_started_at.isoformat()
+                               if self.bot._captcha_started_at else None),
+                "expires_at": (self.bot._captcha_expires_at.isoformat()
+                               if self.bot._captcha_expires_at else None),
+                "last_reason": self.bot._captcha_last_reason,
+            },
             "secret_realm_active": self.bot._secret_realm_active,
             "herb_listing_active": self.bot._herb_listing_active,
-            "runtime_switches": dict(self.runtime_switches),
+            "runtime_switches": switches,
+            "daily_panel": orchestrator.snapshot(self.bot, online),
+            "feature_switches": {
+                name: bool(self.cfg.get(name, True))
+                for name in (
+                    "task_checkin_enabled", "task_pill_enabled",
+                    "task_sect_enabled", "task_bounty_enabled",
+                    "task_realm_enabled", "task_youlai_enabled",
+                    "task_farm_enabled", "task_beichuangong_enabled",
+                )
+            },
             "operations": {name: self.op_state(name) for name in self._ops},
             "recent_errors": list(self.errors.records)[-10:],
             "bg_task_count": len(self.bot._bg_tasks),

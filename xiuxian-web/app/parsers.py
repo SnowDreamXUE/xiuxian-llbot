@@ -11,8 +11,8 @@ class DailyStatus:
     state: str = "未知"          # 闭关中 / 宗门闭关中 / 空闲中
     signed: bool = False
     pill_done: bool = False
-    sect_left: int = 0
-    bounty_left: int = 0
+    sect_left: int = -1
+    bounty_left: int = -1
     realm_done: bool = False     # 探索秘境/秘域：今日已探或次数用尽
     realm_left: int = -1         # 探索秘境/秘域剩余次数（-1 未识别）
     realm_total: int = 0         # 探索秘境/秘域每日总次数

@@ -3,10 +3,11 @@
 
 import logging
 from contextlib import asynccontextmanager
-from pathlib import Path
-
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.exception_handlers import http_exception_handler, request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException
 from starlette.staticfiles import StaticFiles
 
 from .auth.service import AuthService
@@ -16,13 +17,10 @@ from .secrets import SecretBox
 from .services.config_service import ConfigService
 from .services.runtime_control import RuntimeControlService
 from .settings import load_settings
-from .web import deps  # noqa: F401
-from .web.routes_auth import router as auth_router
-from .web.routes_pages import router as pages_router
+from .web.api import router as api_router
+from .web.routes_spa import FRONTEND_DIST, router as spa_router
 
 logger = logging.getLogger("xiuxian.web")
-
-BASE_DIR = Path(__file__).resolve().parent.parent
 
 
 def create_app() -> FastAPI:
@@ -64,36 +62,53 @@ def create_app() -> FastAPI:
     app = FastAPI(title="修仙 Web", lifespan=lifespan,
                   docs_url=None, redoc_url=None, openapi_url=None)
 
-    from fastapi.templating import Jinja2Templates
-    app.state.templates = Jinja2Templates(
-        directory=str(BASE_DIR / "templates"))
-    app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")),
-              name="static")
+    app.include_router(api_router)
+    assets = FRONTEND_DIST / "assets"
+    if assets.is_dir():
+        app.mount("/assets", StaticFiles(directory=assets), name="frontend-assets")
+    app.include_router(spa_router)
 
-    app.include_router(auth_router)
-    app.include_router(pages_router)
+    @app.exception_handler(HTTPException)
+    async def handle_http_exception(request: Request, exc: HTTPException):
+        if _is_api(request):
+            detail = exc.detail
+            message = detail if isinstance(detail, str) else detail.get(
+                "message", "请求失败") if isinstance(detail, dict) else "请求失败"
+            return JSONResponse({
+                "code": detail.get("code", exc.status_code) if isinstance(detail, dict)
+                else exc.status_code,
+                "message": message,
+                "data": detail if isinstance(detail, dict) else None,
+            }, status_code=exc.status_code, headers=exc.headers)
+        return await http_exception_handler(request, exc)
 
-    @app.exception_handler(403)
-    async def forbidden_handler(request: Request, exc):  # noqa: ANN001
-        if request.url.path.startswith("/api/"):
-            return JSONResponse({"detail": "forbidden"}, status_code=403)
-        return RedirectResponse("/login", status_code=303)
-
-    @app.exception_handler(303)
-    async def redirect_handler(request: Request, exc):  # noqa: ANN001
-        location = (getattr(exc, "headers", None) or {}).get(
-            "Location", "/login")
-        return RedirectResponse(location, status_code=303)
+    @app.exception_handler(RequestValidationError)
+    async def validation_exception_handler(request: Request, exc: RequestValidationError):
+        if _is_api(request):
+            return JSONResponse({
+                "code": 422,
+                "message": "请求参数校验失败",
+                "data": [{"field": error["loc"], "message": error["msg"]}
+                         for error in exc.errors()],
+            }, status_code=422)
+        return await request_validation_exception_handler(request, exc)
 
     @app.exception_handler(Exception)
     async def unhandled_handler(request: Request, exc: Exception):
         logger.exception("未处理异常（%s %s）", request.method, request.url.path)
         # 不返回 trace/SQL/路径细节
-        if request.url.path.startswith("/api/"):
-            return JSONResponse({"detail": "服务器内部错误"}, status_code=500)
-        return RedirectResponse("/?err=服务器内部错误", status_code=303)
+        if _is_api(request):
+            return JSONResponse({
+                "code": 500, "message": "服务器内部错误", "data": None,
+            }, status_code=500)
+        return JSONResponse({"detail": "服务器内部错误"}, status_code=500)
 
     return app
+
+
+def _is_api(request: Request) -> bool:
+    path = request.url.path
+    return path == "/api" or path.startswith("/api/")
 
 
 app = create_app()

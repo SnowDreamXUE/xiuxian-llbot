@@ -46,20 +46,35 @@ class ConfigService:
         setting = self.ensure_singleton(db)
         return setting.version
 
+    def _bump_version(self, db: Session, actor: str) -> int:
+        setting = db.scalar(
+            select(BotSetting)
+            .where(BotSetting.id == SINGLETON_ID)
+            .with_for_update())
+        if setting is None:
+            setting = self.ensure_singleton(db)
+        setting.version += 1
+        setting.updated_by = actor
+        setting.updated_at = naive_now()
+        return setting.version
+
     def load_values(self, db: Session, include_secrets: bool) -> dict:
         """返回 {字段名: 值}。include_secrets=False 时 secret 字段返回 None。"""
         stored = {
             v.field_name: (None if not include_secrets and v.is_secret
                            else (self.secret_box.decrypt(
                                v.field_value.encode("latin1"))
-                               if v.is_secret else v.field_value))
+                               if v.is_secret and v.field_value is not None
+                               else v.field_value))
             for v in db.scalars(select(BotSettingValue).where(
                 BotSettingValue.setting_id == SINGLETON_ID))
         }
         result = {}
         for field in FIELD_DEFS:
             name = field["name"]
-            if name in stored and stored[name] is not None:
+            if name in stored and (
+                    stored[name] is not None
+                    or field["type"] == "enum_nullable"):
                 raw = stored[name]
             else:
                 raw = field["default"]
@@ -67,6 +82,12 @@ class ConfigService:
                 result[name] = validate_field(name, raw)
             except ConfigError:
                 result[name] = raw
+        # Preserve the legacy meaning of nullable realm_type and implicit
+        # beichuangong enablement until each new switch has been saved once.
+        if "task_realm_enabled" not in stored:
+            result["task_realm_enabled"] = bool(result.get("realm_type"))
+        if "task_beichuangong_enabled" not in stored:
+            result["task_beichuangong_enabled"] = bool(result.get("master_qq"))
         return result
 
     def load_bot_cfg(self, db: Session) -> dict:
@@ -78,46 +99,34 @@ class ConfigService:
                          expected_version: int, actor: str,
                          source_ip: str | None) -> dict:
         """读取 → 校验 → 事务提交（版本 +1，secret 加密）→ 由调用方应用到 runtime。"""
-        setting = self.ensure_singleton(db)
+        setting = db.scalar(
+            select(BotSetting)
+            .where(BotSetting.id == SINGLETON_ID)
+            .with_for_update())
+        if setting is None:
+            setting = self.ensure_singleton(db)
         if setting.version != expected_version:
             raise VersionConflict(setting.version)
 
-        # 合并：先取当前已存值（保证部分页面保存不影响其他字段），
-        # 再覆盖本次提交的字段；secret 字段空值表示「未修改」
         current_full = self.load_values(db, include_secrets=True)
-        merged = dict(current_full)
-        for field in FIELD_DEFS:
-            name = field["name"]
-            if field["type"] == "secret":
-                if name not in form_values:
-                    continue  # 未提交该 secret：保留原值
-                incoming = str(form_values.get(name) or "").strip()
-                if incoming == "":
-                    merged[name] = current_full.get(name) or ""  # 保留
-                elif incoming == "__CLEAR__":
-                    merged[name] = ""
-                else:
-                    merged[name] = incoming
-            elif name in form_values:
-                merged[name] = form_values[name]
-
-        validated = validate_full_config({
-            k: v for k, v in merged.items()
-            if v is not None or k in form_values
-        })
+        submitted = dict(form_values)
+        if submitted.get("access_token") == "":
+            submitted.pop("access_token")
+        validated = validate_full_config(submitted)
+        merged = current_full | validated
+        if merged["reconnect_max_seconds"] < merged["reconnect_initial_seconds"]:
+            raise ConfigError("重连最大间隔不能小于初始间隔")
 
         changed_public = []
         changed_secret = []
-        current = self.load_values(db, include_secrets=False)
         for name, value in validated.items():
-            field = next(f for f in FIELD_DEFS if f["name"] == name)
-            if field["type"] == "secret":
-                old_val = current[name] or ""
-                if value != old_val:
+            if name in SECRET_FIELDS:
+                value = value or None
+                if value != (current_full[name] or None):
                     changed_secret.append(name)
                     self._upsert_value(db, name, value, is_secret=True)
             else:
-                if value != current.get(name):
+                if value != current_full.get(name):
                     changed_public.append(name)
                 self._upsert_value(db, name, value, is_secret=False)
 
@@ -189,6 +198,7 @@ class ConfigService:
             if count <= 0:
                 raise ConfigError(f"双修名单第 {idx} 项次数必须大于 0")
             clean.append((dao_id, count))
+        self._bump_version(db, actor)
         db.query(DualPartner).delete()
         for order, (dao_id, count) in enumerate(clean):
             db.add(DualPartner(sort_order=order, dao_id=dao_id, count=count))
@@ -232,6 +242,7 @@ class ConfigService:
             if count < 1 or interval < 0 or len(command) > 255:
                 raise ConfigError(f"自定义指令第 {idx} 项次数/间隔/指令非法")
             clean.append((time_str, command, count, interval, enabled))
+        self._bump_version(db, actor)
         db.query(CustomCommand).delete()
         for order, (t, c, n, i, e) in enumerate(clean):
             db.add(CustomCommand(sort_order=order, time=t, command=c,
@@ -256,6 +267,7 @@ class ConfigService:
             if not text.isdigit() or len(text) > 16:
                 raise ConfigError(f"自动赠送名单第 {idx} 项必须是 QQ 号数字")
             clean.append(text)
+        self._bump_version(db, actor)
         db.query(GiftWhitelist).delete()
         for order, qq in enumerate(clean):
             db.add(GiftWhitelist(sort_order=order, qq=qq))
@@ -273,16 +285,20 @@ class ConfigService:
         return setting
 
     def save_captcha_settings(self, db: Session, form: dict,
-                              actor: str) -> None:
+                              actor: str, bump_version: bool = True) -> None:
         setting = self.get_captcha_settings(db)
         try:
-            setting.enabled = parse_bool(form.get("enabled", True))
-            setting.timeout = max(5, min(600, int(form.get("timeout", 60))))
+            enabled = parse_bool(form.get("enabled", True))
+            timeout = max(5, min(600, int(form.get("timeout", 60))))
             threshold = float(form.get("confidence_threshold", 0.80))
         except (TypeError, ValueError):
             raise ConfigError("验证码全局设置数值非法")
         if not 0 < threshold <= 1:
             raise ConfigError("置信度阈值必须在 (0, 1] 区间")
+        if bump_version:
+            self._bump_version(db, actor)
+        setting.enabled = enabled
+        setting.timeout = timeout
         setting.confidence_threshold = threshold
         click = str(form.get("click_action") or "").strip() \
             or "click_inline_keyboard_button"
@@ -335,6 +351,7 @@ class ConfigService:
                     raise ConfigError(
                         f"验证码 AI「{name}」缺少 api_key（新项必填）")
             clean.append((name, api_key, base_url, model, enabled))
+        self._bump_version(db, actor)
         db.query(CaptchaAiProvider).delete()
         for order, (name, key, url, model, enabled) in enumerate(clean):
             db.add(CaptchaAiProvider(

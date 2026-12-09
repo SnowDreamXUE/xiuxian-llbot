@@ -171,11 +171,17 @@ def cmd_import_json(args):
                         stats["skipped_secrets"] += 1
                         continue  # 占位/空 secret 不导入
                     values[name] = str(raw)
+                elif name == "realm_type":
+                    values[name] = raw
                 elif raw is None or (isinstance(raw, str) and not raw.strip()):
                     # 未配置项（如模板中的 null）跳过，保留数据库默认值
                     continue
                 else:
                     values[name] = raw
+            if "task_realm_enabled" not in values and "realm_type" in values:
+                values["task_realm_enabled"] = bool(values["realm_type"])
+            if "task_beichuangong_enabled" not in values and "master_qq" in cfg:
+                values["task_beichuangong_enabled"] = bool(values.get("master_qq"))
             try:
                 validated = validate_full_config(values)
             except ConfigError as error:
