@@ -83,6 +83,6 @@ class BountyMixin:
         except asyncio.TimeoutError:
             logger.warning("恢复悬赏令等待超时，尝试直接结算")
         await self._settle_bounty()
-        r = await self.cmd("日常")
+        r = await self.read_daily_panel("settlement")
         logger.info("悬赏令结算后复核：%s", daily_summary(parse_daily(r)))
         return r

@@ -176,12 +176,9 @@ def _save_main(request: Request, db: Session, user, field_names: list,
     # access_token：仅当字段非空或显式清除时提交
     if "access_token" in form:
         incoming = str(form.get("access_token") or "").strip()
-        form_values["access_token"] = incoming if incoming else "__KEEP__"
+        form_values["access_token"] = incoming
         if form.get("access_token_clear") == "1":
-            form_values["access_token"] = "__CLEAR__"
-
-    if form_values.get("access_token") == "__KEEP__":
-        del form_values["access_token"]
+            form_values["access_token"] = None
 
     try:
         result = config.save_main_config(

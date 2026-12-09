@@ -34,6 +34,10 @@ class HerbMixin:
         return HERB_LIST_SUCCESS_KEY in reply, reply
 
     async def run_herb_listing(self):
+        async with self.op_lock:
+            return await self._run_herb_listing()
+
+    async def _run_herb_listing(self):
         """药材背包全量上架：发送「药材背包」解析当前页药材，逐个发送
         「确认坊市上架 名称 平均价格 数量」；收到上架成功回复后等待 3s
         再发下一条，失败的药材不再重试。当前页全部处理后重新发送
@@ -92,3 +96,9 @@ class HerbMixin:
             )
         logger.info(notice)
         await self._send_group_notice(notice, "药材上架通知")
+        return {
+            "completed": error is None and not failed_names,
+            "listed_total": listed_total,
+            "failed_names": sorted(failed_names),
+            "message": notice,
+        }

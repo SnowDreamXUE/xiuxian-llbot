@@ -64,14 +64,17 @@ class ConfigService:
             v.field_name: (None if not include_secrets and v.is_secret
                            else (self.secret_box.decrypt(
                                v.field_value.encode("latin1"))
-                               if v.is_secret else v.field_value))
+                               if v.is_secret and v.field_value is not None
+                               else v.field_value))
             for v in db.scalars(select(BotSettingValue).where(
                 BotSettingValue.setting_id == SINGLETON_ID))
         }
         result = {}
         for field in FIELD_DEFS:
             name = field["name"]
-            if name in stored and stored[name] is not None:
+            if name in stored and (
+                    stored[name] is not None
+                    or field["type"] == "enum_nullable"):
                 raw = stored[name]
             else:
                 raw = field["default"]
@@ -79,6 +82,12 @@ class ConfigService:
                 result[name] = validate_field(name, raw)
             except ConfigError:
                 result[name] = raw
+        # Preserve the legacy meaning of nullable realm_type and implicit
+        # beichuangong enablement until each new switch has been saved once.
+        if "task_realm_enabled" not in stored:
+            result["task_realm_enabled"] = bool(result.get("realm_type"))
+        if "task_beichuangong_enabled" not in stored:
+            result["task_beichuangong_enabled"] = bool(result.get("master_qq"))
         return result
 
     def load_bot_cfg(self, db: Session) -> dict:
@@ -99,42 +108,25 @@ class ConfigService:
         if setting.version != expected_version:
             raise VersionConflict(setting.version)
 
-        # 合并：先取当前已存值（保证部分页面保存不影响其他字段），
-        # 再覆盖本次提交的字段；secret 字段空值表示「未修改」
         current_full = self.load_values(db, include_secrets=True)
-        merged = dict(current_full)
-        for field in FIELD_DEFS:
-            name = field["name"]
-            if field["type"] == "secret":
-                if name not in form_values:
-                    continue  # 未提交该 secret：保留原值
-                incoming = str(form_values.get(name) or "").strip()
-                if incoming == "":
-                    merged[name] = current_full.get(name) or ""  # 保留
-                elif incoming == "__CLEAR__":
-                    merged[name] = ""
-                else:
-                    merged[name] = incoming
-            elif name in form_values:
-                merged[name] = form_values[name]
-
-        validated = validate_full_config({
-            k: v for k, v in merged.items()
-            if v is not None or k in form_values
-        })
+        submitted = dict(form_values)
+        if submitted.get("access_token") == "":
+            submitted.pop("access_token")
+        validated = validate_full_config(submitted)
+        merged = current_full | validated
+        if merged["reconnect_max_seconds"] < merged["reconnect_initial_seconds"]:
+            raise ConfigError("重连最大间隔不能小于初始间隔")
 
         changed_public = []
         changed_secret = []
-        current = self.load_values(db, include_secrets=False)
         for name, value in validated.items():
-            field = next(f for f in FIELD_DEFS if f["name"] == name)
-            if field["type"] == "secret":
-                old_val = current[name] or ""
-                if value != old_val:
+            if name in SECRET_FIELDS:
+                value = value or None
+                if value != (current_full[name] or None):
                     changed_secret.append(name)
                     self._upsert_value(db, name, value, is_secret=True)
             else:
-                if value != current.get(name):
+                if value != current_full.get(name):
                     changed_public.append(name)
                 self._upsert_value(db, name, value, is_secret=False)
 

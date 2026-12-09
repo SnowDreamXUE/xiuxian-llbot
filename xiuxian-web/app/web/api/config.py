@@ -70,9 +70,8 @@ async def put_main_config(request: Request, db: Session = Depends(get_db),
             "message": "包含未知配置字段", "fields": unknown})
     submitted = dict(values)
     if "access_token" in submitted:
-        if submitted["access_token"] is None:
-            submitted["access_token"] = "__CLEAR__"
-        elif not isinstance(submitted["access_token"], str):
+        if (submitted["access_token"] is not None
+                and not isinstance(submitted["access_token"], str)):
             raise HTTPException(status_code=422, detail={
                 "message": "访问令牌必须是字符串或 null",
                 "fields": ["access_token"]})

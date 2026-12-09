@@ -37,6 +37,9 @@ class BaseMixin:
         self._domain_trigger_hint: dict = None
         self._last_command_sent_at: dict[str, float] = {}
         self._bg_tasks = set()
+        self._cooldown_tasks = {}
+        self._daily_panel = None
+        self._daily_panel_error = None
         # 验证码状态：验证码期间暂停新指令，原指令等待人工验证后继续
         self._captcha_until = 0.0
         self._last_captcha_notify = None
@@ -51,7 +54,8 @@ class BaseMixin:
         self._market_monitor_task = None
         self._market_control_lock = asyncio.Lock()
         # 被传功提醒：master_qq 已配置时默认开启，可由管理员指令运行时开关
-        self._beichuangong_enabled = bool(cfg.get("master_qq"))
+        self._beichuangong_enabled = bool(
+            cfg.get("task_beichuangong_enabled", True) and cfg.get("master_qq"))
         # 双修：默认取配置 dual_cultivation，可由管理员指令运行时开关
         self._dual_cultivation_enabled = bool(cfg.get("dual_cultivation"))
         # 药材自动上架：管理员「/药材」触发，运行中防止重复触发
@@ -96,6 +100,11 @@ class BaseMixin:
         self._bg_tasks.add(t)
         t.add_done_callback(self._bg_tasks.discard)
         return t
+
+    def _cancel_cooldown_task(self, key: str):
+        task = self._cooldown_tasks.pop(key, None)
+        if task is not None and not task.done():
+            task.cancel()
 
     async def _send_group_notice(self, text: str, description: str):
         """异步发送通知；不能在 LLBot 收消息回调中同步等待 API 回执。"""
@@ -277,14 +286,18 @@ class BaseMixin:
     async def _restore_default_state_if_complete(
             self, task_name: str, status: DailyStatus = None):
         """全部完成且空闲时恢复配置的默认状态。"""
+        from .orchestrator import orchestrator
         if status is None:
-            r = await self.cmd("日常")
+            r = await self.read_daily_panel("settlement")
             status = parse_daily(r)
             logger.info("%s结算后复核：%s", task_name, daily_summary(status))
         else:
             logger.info("%s已确认日常状态：%s", task_name, daily_summary(status))
 
-        if not status.daily_complete:
+        if (self._daily_panel is None
+                or not orchestrator.is_complete(self._daily_panel)
+                or status.bounty_in_progress or status.realm_in_progress
+                or self._secret_realm_active):
             logger.warning(
                 "%s仍有未完成日常，不恢复默认状态：%s",
                 task_name,

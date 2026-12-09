@@ -8,6 +8,7 @@ from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from sqlalchemy.orm import Session
 
+from ...bot.orchestrator import FEATURES
 from ...runtime.runtime import OperationBusy
 from ..deps import get_db
 from .common import request_ip, require_admin, success, verify_session_csrf
@@ -19,6 +20,19 @@ IMMEDIATE_ACTIONS = {
     "market-on", "market-off", "dual-on", "dual-off",
     "beichuangong-on", "beichuangong-off", "reload-config",
 }
+
+
+@router.post("/feature/{key}")
+async def run_feature(key: str, request: Request, response: Response,
+                      db: Session = Depends(get_db),
+                      user=Depends(require_admin)):
+    verify_session_csrf(request, user)
+    if key not in FEATURES:
+        raise HTTPException(status_code=404, detail="功能不存在")
+    control = request.app.state.control
+    if control.runtime is None:
+        raise HTTPException(status_code=409, detail="机器人未运行")
+    return _submit(request, response, db, user.username, f"feature:{key}")
 
 
 @router.post("/{action}")
@@ -50,13 +64,30 @@ async def run_operation(action: str, request: Request, response: Response,
         _audit(request, db, user.username, action, "success", result, ip)
         return success(result, "操作已完成")
 
+    return _submit(request, response, db, user.username, action)
+
+
+def _submit(request: Request, response: Response, db: Session, actor: str, action: str):
+    control = request.app.state.control
+    runtime = control.runtime
+    operations = control.operations
+    operation_name = {
+        "daily": "每日流程", "nightly": "晚间查漏",
+        "explore": "单项功能:realm", "herb": "药材上架",
+    }.get(action, action.replace("feature:", "单项功能:", 1))
+    active = [item["task"] for item in operations.values()
+              if item["status"] in {"queued", "running"}]
+    if (action in active or (action == "start-bot" and "stop-bot" in active)
+            or (runtime and (runtime._active_operation(operation_name)
+                             or (action == "herb" and runtime.bot._herb_listing_active)))):
+        raise HTTPException(status_code=409, detail="已有操作进行中")
     operation_id = uuid.uuid4().hex
     now = datetime.now().astimezone().isoformat()
     record = {
         "operation_id": operation_id,
         "task": action,
         "source": "web",
-        "submitted_by": user.username,
+        "submitted_by": actor,
         "submitted_at": now,
         "status": "queued",
         "started_at": None,
@@ -64,19 +95,19 @@ async def run_operation(action: str, request: Request, response: Response,
         "result": None,
         "error": None,
     }
-    operations = _operations(request)
-    operations[operation_id] = record
-    _audit(request, db, user.username, action, "accepted", {
+    ip = request_ip(request)
+    _audit(request, db, actor, action, "accepted", {
         "operation_id": operation_id}, ip)
+    operations[operation_id] = record
     response.status_code = 202
     asyncio.create_task(_run_async_action(
-        request, operation_id, action, user.username, ip))
+        request, operation_id, action, actor, ip))
     return success({"operation_id": operation_id, "status": "queued",
                     "submitted_at": now}, "操作已受理")
 
 
 @router.get("")
-def list_operations(request: Request, user=Depends(require_admin)):
+async def list_operations(request: Request, user=Depends(require_admin)):
     operations = list(_operations(request).values())
     operations.sort(key=lambda item: item.get("submitted_at", ""), reverse=True)
     return success({"items": operations})
@@ -92,9 +123,7 @@ def get_operation(operation_id: str, request: Request,
 
 
 def _operations(request: Request) -> dict:
-    if not hasattr(request.app.state, "api_operations"):
-        request.app.state.api_operations = {}
-    return request.app.state.api_operations
+    return request.app.state.control.operations
 
 
 async def _run_async_action(request: Request, operation_id: str,
@@ -105,9 +134,12 @@ async def _run_async_action(request: Request, operation_id: str,
     try:
         control = request.app.state.control
         result = await _execute(action, control, control.runtime, actor, source_ip)
-        record["status"] = "success"
         record["result"] = result
-        await _write_audit(request, actor, action, "success", {
+        failed = result.get("completed") is False or result.get("status") == "failed"
+        record["status"] = "failed" if failed else "success"
+        if failed:
+            record["error"] = result.get("message") or "操作尚未完成"
+        await _write_audit(request, actor, action, record["status"], {
             "operation_id": operation_id, "result": result}, source_ip)
     except asyncio.CancelledError:
         record["status"] = "cancelled"
@@ -129,24 +161,24 @@ async def _run_async_action(request: Request, operation_id: str,
 
 
 async def _execute(action: str, control, runtime, actor: str, source_ip: str):
+    if action.startswith("feature:"):
+        key = action.split(":", 1)[1]
+        result = await runtime.start_feature(key)
+        return {"status": result.status, "message": result.message}
     if action == "start-bot":
-        control.start_bot()
-        return {"accepted": True}
+        return await control.start_and_wait()
     if action == "stop-bot":
         await control.stop_bot()
         return {"stopped": True}
     if action == "daily":
-        await runtime.start_daily()
-        return {"completed": True}
+        return await runtime.start_daily()
     if action == "nightly":
-        await runtime.nightly_check()
-        return {"completed": True}
+        return await runtime.nightly_check()
     if action == "explore":
-        await runtime.explore_secret_realm()
-        return {"completed": True}
+        result = await runtime.explore_secret_realm()
+        return {"status": result.status, "message": result.message}
     if action == "herb":
-        await runtime.start_herb_listing()
-        return {"completed": True}
+        return await runtime.start_herb_listing()
     if action == "market-on":
         return {"result": await runtime.set_market_monitor(True)}
     if action == "market-off":

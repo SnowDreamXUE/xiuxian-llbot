@@ -219,6 +219,9 @@ class MessagingMixin:
             return
         # 被动事件：灵田成熟提醒（不进回复队列，避免干扰指令等待）
         if "灵田已成熟" in text:
+            if not self.cfg.get("task_farm_enabled", True):
+                logger.info("灵田收取已关闭，忽略成熟提醒")
+                return
             logger.info("收到灵田成熟提醒，安排收取")
             self._spawn(self.collect_farm())
             return

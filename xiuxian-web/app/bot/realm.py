@@ -65,20 +65,6 @@ class RealmMixin:
         finally:
             self._secret_realm_active = False
 
-    async def _maybe_explore_secret_realm(
-            self, st: DailyStatus, original_state: str):
-        """根据已有日常结果，检测到秘境/秘域还有剩余次数时立即补做探索。"""
-        if st.realm_done or st.realm_left <= 0:
-            return
-        realm_type = self._realm_type()
-        if realm_type not in ("秘境", "秘域"):
-            logger.info(
-                "今日探索未完成，realm_type=%s，跳过自动补做",
-                realm_type or "未配置")
-            return
-        logger.warning("今日%s剩 %d 次，立即补做", realm_type, st.realm_left)
-        await self._explore_by_type(st, original_state)
-
     async def explore_secret_realm(self):
         """秘境/秘域探索入口（12:31 定时）：按 realm_type 分发，null 时跳过。"""
         realm_type = self._realm_type()
@@ -89,17 +75,20 @@ class RealmMixin:
             if self._secret_realm_active:
                 logger.info("已有探索流程进行中，跳过本次定时探索")
                 return
-            r = await self.cmd("日常")
+            r = await self.read_daily_panel("explore")
             st = parse_daily(r)
             if st.bounty_in_progress:
                 # 悬赏进行中：先恢复结算，再按最新状态判断探索
                 st = parse_daily(await self._resume_active_bounty())
             if st.realm_in_progress:
-                await self._resume_active_secret_realm()
+                await self._resume_active_secret_realm(st)
+                await self._restore_default_state_if_complete(
+                    "探索结算", self._daily_panel.daily_status)
             elif st.realm_done:
                 logger.info("今日秘境/秘域已探索，跳过重复探索")
-            else:
+            elif st.realm_left > 0 and not st.bounty_in_progress:
                 await self._explore_by_type(st)
+                await self.read_daily_panel("explore")
 
     async def _explore_secret_realm(
             self, status: DailyStatus = None, original_state: str = None):
@@ -111,7 +100,7 @@ class RealmMixin:
         logger.info("========== 秘境探索开始 ==========")
         # 前置：秘境探索需处于非闭关状态，记录原状态用于事后恢复
         if status is None:
-            r = await self.cmd("日常")
+            r = await self.read_daily_panel("explore")
             status = parse_daily(r)
         if original_state is None:
             original_state = status.state
@@ -354,7 +343,7 @@ class RealmMixin:
         logger.info("========== 秘域探索开始 ==========")
         # 前置：探索需处于非闭关状态，记录原状态用于事后恢复
         if status is None:
-            status = parse_daily(await self.cmd("日常"))
+            status = parse_daily(await self.read_daily_panel("explore"))
         if original_state is None:
             original_state = status.state
         if initial_raw is not None and status.realm_in_progress:
@@ -426,25 +415,21 @@ class RealmMixin:
         finally:
             self._secret_realm_active = False
 
-    async def _resume_active_secret_realm(self):
+
+    async def _resume_active_secret_realm(self, status: DailyStatus):
         """重启恢复进行中的秘境/秘域：等待结束通知后结算，返回结算后的日常回复。"""
         if self._secret_realm_active:
             logger.info("已有探索流程进行中，跳过重启恢复")
-            return await self.cmd("日常")
+            return await self.read_daily_panel("explore")
         self._secret_realm_active = True
         try:
-            return await self._resume_active_secret_realm_locked()
+            return await self._resume_active_secret_realm_locked(status)
         finally:
             self._secret_realm_active = False
 
-    async def _resume_active_secret_realm_locked(self):
+    async def _resume_active_secret_realm_locked(self, status: DailyStatus):
         """重启恢复的实际流程；调用方负责占位 active 并在 finally 清理。"""
-        realm_type = self._realm_type()
-        if realm_type not in ("秘境", "秘域"):
-            logger.warning(
-                "检测到探索进行中但 realm_type=%s，跳过自动恢复，请手动结算",
-                realm_type or "未配置")
-            return await self.cmd("日常")
+        realm_type = "秘域" if status.state.startswith("探索秘域") else "秘境"
         settle_command = "秘域结算" if realm_type == "秘域" else "秘境结算"
         logger.warning("检测到%s探索进行中，恢复等待结束通知", realm_type)
         try:
@@ -454,7 +439,7 @@ class RealmMixin:
             logger.warning("恢复探索等待超时，尝试直接结算")
         r = await self.cmd(settle_command)
         logger.info("重启恢复%s结算：%s", realm_type, r[:100])
-        r = await self.cmd("日常")
+        r = await self.read_daily_panel("settlement")
         logger.info("%s结算后复核：%s",
                     realm_type, daily_summary(parse_daily(r)))
         return r
