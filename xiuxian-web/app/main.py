@@ -5,7 +5,8 @@ import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, RedirectResponse
 from starlette.staticfiles import StaticFiles
 
@@ -19,6 +20,7 @@ from .settings import load_settings
 from .web import deps  # noqa: F401
 from .web.routes_auth import router as auth_router
 from .web.routes_pages import router as pages_router
+from .web.api import router as api_router
 
 logger = logging.getLogger("xiuxian.web")
 
@@ -70,14 +72,37 @@ def create_app() -> FastAPI:
     app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")),
               name="static")
 
+    app.include_router(api_router)
     app.include_router(auth_router)
     app.include_router(pages_router)
 
-    @app.exception_handler(403)
-    async def forbidden_handler(request: Request, exc):  # noqa: ANN001
+    @app.exception_handler(HTTPException)
+    async def http_exception_handler(request: Request, exc: HTTPException):
         if request.url.path.startswith("/api/"):
-            return JSONResponse({"detail": "forbidden"}, status_code=403)
-        return RedirectResponse("/login", status_code=303)
+            detail = exc.detail
+            message = detail if isinstance(detail, str) else detail.get(
+                "message", "请求失败") if isinstance(detail, dict) else "请求失败"
+            return JSONResponse({
+                "code": exc.status_code,
+                "message": message,
+                "data": detail if isinstance(detail, dict) else None,
+            }, status_code=exc.status_code, headers=exc.headers)
+        if exc.status_code == 403:
+            return RedirectResponse("/login", status_code=303)
+        if exc.status_code == 303:
+            location = (exc.headers or {}).get("Location", "/login")
+            return RedirectResponse(location, status_code=303)
+        return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_exception_handler(request: Request, exc: RequestValidationError):
+        if request.url.path.startswith("/api/"):
+            return JSONResponse({
+                "code": 422,
+                "message": "请求参数校验失败",
+                "data": exc.errors(),
+            }, status_code=422)
+        return JSONResponse({"detail": exc.errors()}, status_code=422)
 
     @app.exception_handler(303)
     async def redirect_handler(request: Request, exc):  # noqa: ANN001
@@ -90,7 +115,9 @@ def create_app() -> FastAPI:
         logger.exception("未处理异常（%s %s）", request.method, request.url.path)
         # 不返回 trace/SQL/路径细节
         if request.url.path.startswith("/api/"):
-            return JSONResponse({"detail": "服务器内部错误"}, status_code=500)
+            return JSONResponse({
+                "code": 500, "message": "服务器内部错误", "data": None,
+            }, status_code=500)
         return RedirectResponse("/?err=服务器内部错误", status_code=303)
 
     return app

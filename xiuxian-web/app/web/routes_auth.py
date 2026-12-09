@@ -58,7 +58,8 @@ async def login_submit(request: Request,
     try:
         user = auth.login(db, username, password, ip)
     except ValueError as error:
-        db.rollback()
+        # login() 已记录失败审计并更新账号锁定计数，需提交这些结果。
+        db.commit()
         recent.append(now_ts)
         failures[ip] = recent
         return _login_error(request, str(error), username)

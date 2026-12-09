@@ -17,6 +17,7 @@ from .deps import (
     client_ip, get_db, require_admin, require_login, require_viewer,
     verify_csrf,
 )
+from .api.common import current_user as require_api_user
 
 router = APIRouter()
 
@@ -96,7 +97,9 @@ def dashboard(request: Request, db: Session = Depends(get_db),
 
 @router.get("/api/status")
 def api_status(request: Request, db: Session = Depends(get_db),
-               user=Depends(require_viewer)):
+               user=Depends(require_api_user)):
+    if user.role not in ("admin", "viewer"):
+        raise HTTPException(status_code=403, detail="无权查看状态")
     runtime = request.app.state.control.runtime
     status = runtime.get_status() if runtime else {"online": False}
     status["config_version"] = request.app.state.config.get_version(db)

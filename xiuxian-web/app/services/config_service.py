@@ -46,6 +46,18 @@ class ConfigService:
         setting = self.ensure_singleton(db)
         return setting.version
 
+    def _bump_version(self, db: Session, actor: str) -> int:
+        setting = db.scalar(
+            select(BotSetting)
+            .where(BotSetting.id == SINGLETON_ID)
+            .with_for_update())
+        if setting is None:
+            setting = self.ensure_singleton(db)
+        setting.version += 1
+        setting.updated_by = actor
+        setting.updated_at = naive_now()
+        return setting.version
+
     def load_values(self, db: Session, include_secrets: bool) -> dict:
         """返回 {字段名: 值}。include_secrets=False 时 secret 字段返回 None。"""
         stored = {
@@ -78,7 +90,12 @@ class ConfigService:
                          expected_version: int, actor: str,
                          source_ip: str | None) -> dict:
         """读取 → 校验 → 事务提交（版本 +1，secret 加密）→ 由调用方应用到 runtime。"""
-        setting = self.ensure_singleton(db)
+        setting = db.scalar(
+            select(BotSetting)
+            .where(BotSetting.id == SINGLETON_ID)
+            .with_for_update())
+        if setting is None:
+            setting = self.ensure_singleton(db)
         if setting.version != expected_version:
             raise VersionConflict(setting.version)
 
@@ -189,6 +206,7 @@ class ConfigService:
             if count <= 0:
                 raise ConfigError(f"双修名单第 {idx} 项次数必须大于 0")
             clean.append((dao_id, count))
+        self._bump_version(db, actor)
         db.query(DualPartner).delete()
         for order, (dao_id, count) in enumerate(clean):
             db.add(DualPartner(sort_order=order, dao_id=dao_id, count=count))
@@ -232,6 +250,7 @@ class ConfigService:
             if count < 1 or interval < 0 or len(command) > 255:
                 raise ConfigError(f"自定义指令第 {idx} 项次数/间隔/指令非法")
             clean.append((time_str, command, count, interval, enabled))
+        self._bump_version(db, actor)
         db.query(CustomCommand).delete()
         for order, (t, c, n, i, e) in enumerate(clean):
             db.add(CustomCommand(sort_order=order, time=t, command=c,
@@ -256,6 +275,7 @@ class ConfigService:
             if not text.isdigit() or len(text) > 16:
                 raise ConfigError(f"自动赠送名单第 {idx} 项必须是 QQ 号数字")
             clean.append(text)
+        self._bump_version(db, actor)
         db.query(GiftWhitelist).delete()
         for order, qq in enumerate(clean):
             db.add(GiftWhitelist(sort_order=order, qq=qq))
@@ -273,16 +293,20 @@ class ConfigService:
         return setting
 
     def save_captcha_settings(self, db: Session, form: dict,
-                              actor: str) -> None:
+                              actor: str, bump_version: bool = True) -> None:
         setting = self.get_captcha_settings(db)
         try:
-            setting.enabled = parse_bool(form.get("enabled", True))
-            setting.timeout = max(5, min(600, int(form.get("timeout", 60))))
+            enabled = parse_bool(form.get("enabled", True))
+            timeout = max(5, min(600, int(form.get("timeout", 60))))
             threshold = float(form.get("confidence_threshold", 0.80))
         except (TypeError, ValueError):
             raise ConfigError("验证码全局设置数值非法")
         if not 0 < threshold <= 1:
             raise ConfigError("置信度阈值必须在 (0, 1] 区间")
+        if bump_version:
+            self._bump_version(db, actor)
+        setting.enabled = enabled
+        setting.timeout = timeout
         setting.confidence_threshold = threshold
         click = str(form.get("click_action") or "").strip() \
             or "click_inline_keyboard_button"
@@ -335,6 +359,7 @@ class ConfigService:
                     raise ConfigError(
                         f"验证码 AI「{name}」缺少 api_key（新项必填）")
             clean.append((name, api_key, base_url, model, enabled))
+        self._bump_version(db, actor)
         db.query(CaptchaAiProvider).delete()
         for order, (name, key, url, model, enabled) in enumerate(clean):
             db.add(CaptchaAiProvider(
