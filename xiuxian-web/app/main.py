@@ -7,7 +7,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from starlette.staticfiles import StaticFiles
 
 from .auth.service import AuthService
@@ -73,6 +73,19 @@ def create_app() -> FastAPI:
               name="static")
 
     app.include_router(api_router)
+    frontend_dist = BASE_DIR / "frontend" / "dist"
+    frontend_index = frontend_dist / "index.html"
+    app.mount("/console/assets", StaticFiles(
+        directory=str(frontend_dist / "assets"), check_dir=False),
+        name="console-assets")
+
+    @app.get("/console", include_in_schema=False)
+    @app.get("/console/{frontend_path:path}", include_in_schema=False)
+    async def frontend_entry(frontend_path: str = ""):
+        if not frontend_index.is_file():
+            return JSONResponse({"detail": "前端尚未构建"}, status_code=404)
+        return FileResponse(frontend_index)
+
     app.include_router(auth_router)
     app.include_router(pages_router)
 

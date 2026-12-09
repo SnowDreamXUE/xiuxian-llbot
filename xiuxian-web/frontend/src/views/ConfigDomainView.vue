@@ -1,0 +1,230 @@
+<script setup lang="ts">
+import { computed, onMounted, ref } from 'vue'
+import { ElMessage } from 'element-plus'
+import { api, errorMessage } from '../api'
+import { useRuntime } from '../stores/runtime'
+
+interface Field {
+  name: string
+  label: string
+  type: string
+  default: unknown
+  desc?: string
+  apply_mode?: string
+  choices?: string[]
+  min?: number
+  max?: number
+  secret_status?: { configured: boolean; masked: string }
+}
+
+const props = defineProps<{ domain: string }>()
+const runtime = useRuntime()
+const schema = ref<Field[]>([])
+const values = ref<Record<string, any>>({})
+const version = ref(0)
+const busy = ref(false)
+const error = ref('')
+const saved = ref('')
+const secretDraft = ref('')
+const clearSecret = ref(false)
+
+const domains: Record<string, { title: string; summary: string; fields: string[]; features?: string[]; actions?: string[] }> = {
+  tasks: {
+    title: '控制日常', summary: '决定每日流程要执行哪些项目，并设置任务完成后的角色状态。',
+    fields: ['task_checkin_enabled', 'task_pill_enabled', 'task_sect_enabled', 'task_bounty_enabled', 'daily_hour', 'default_state'],
+    features: ['checkin', 'pill', 'sect', 'bounty'], actions: ['daily', 'nightly'],
+  },
+  cooldown: {
+    title: '冷却与传功', summary: '根据「日常」面板的冷却信息安排游历、灵田收取和传功提醒。',
+    fields: ['task_youlai_enabled', 'task_farm_enabled', 'task_beichuangong_enabled', 'master_qq'],
+    features: ['youlai', 'farm', 'beichuangong'],
+    actions: ['beichuangong-on', 'beichuangong-off'],
+  },
+  realm: {
+    title: '秘境与秘域', summary: '选择自动探索类型，查看进度，或手动接管一次探索。',
+    fields: ['task_realm_enabled', 'realm_type', 'manual_secret_realm', 'manual_secret_realm_notice'],
+    features: ['realm'], actions: ['explore'],
+  },
+  market: {
+    title: '坊市监控', summary: '保存下次启动的默认值，运行时切换立即生效。',
+    fields: ['market_monitor'], actions: ['market-on', 'market-off'],
+  },
+  connection: {
+    title: '连接配置', summary: '配置 OneBot 正向 WebSocket 与目标群。连接身份更改会触发受控重连。',
+    fields: ['ws_url', 'access_token', 'group_id', 'self_qq', 'bot_qq'],
+  },
+  advanced: {
+    title: '高级设置', summary: '连接节奏、通知对象和日志设置。',
+    fields: ['bot_auto_start', 'admin_qq', 'send_interval', 'api_timeout', 'reply_timeout',
+      'reconnect_initial_seconds', 'reconnect_max_seconds', 'debug', 'log_file', 'log_backup_days'],
+  },
+}
+
+const page = computed(() => domains[props.domain] ?? domains.tasks)
+const selectedFields = computed(() => schema.value.filter(field => page.value.fields.includes(field.name)))
+const runtimeValue = computed(() => {
+  if (props.domain === 'market') return runtime.status?.runtime_switches.market_monitor
+  if (props.domain === 'cooldown') return runtime.status?.runtime_switches.beichuangong
+  return undefined
+})
+const runtimeLabel = computed(() => props.domain === 'market' ? '坊市监控'
+  : props.domain === 'cooldown' ? '被传功提醒' : '')
+const applyLabel = (mode?: string) => ({
+  'controlled-reconnect': '保存后受控重连',
+  'web-restart': 'Web 服务重启后生效',
+  'next-web-start': '下次 Web 启动时生效',
+  'hot-reload': '保存后热生效',
+}[mode ?? 'hot-reload'] ?? '保存后生效')
+
+onMounted(load)
+
+async function load() {
+  busy.value = true
+  error.value = ''
+  try {
+    const [schemaResult, configResult] = await Promise.all([
+      api<{ fields: Field[] }>('/api/schema'),
+      api<{ version: number; values: Record<string, any> }>('/api/config/main'),
+    ])
+    schema.value = schemaResult.fields
+    values.value = configResult.values
+    version.value = configResult.version
+    secretDraft.value = ''
+    clearSecret.value = false
+  } catch (cause) {
+    error.value = errorMessage(cause)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function save() {
+  busy.value = true
+  error.value = ''
+  saved.value = ''
+  const changed: Record<string, unknown> = {}
+  for (const field of selectedFields.value) {
+    if (field.type === 'secret') {
+      if (clearSecret.value) changed[field.name] = null
+      else if (secretDraft.value) changed[field.name] = secretDraft.value
+      continue
+    }
+    changed[field.name] = values.value[field.name]
+  }
+  try {
+    const result = await api<{ version: number; application: { applied?: boolean; reason?: string; error?: string } }>(
+      '/api/config/main', 'PUT', { version: version.value, values: changed })
+    version.value = result.version
+    saved.value = result.application?.applied
+      ? '配置已保存并应用'
+      : result.application?.error
+        ? '配置已保存，但运行时应用失败：' + result.application.error
+        : result.application?.reason
+          ? '配置已保存，' + result.application.reason
+          : '配置已保存'
+    await load()
+    ElMessage.success(saved.value)
+  } catch (cause) {
+    error.value = errorMessage(cause)
+    if ((cause as { status?: number }).status === 409) {
+      saved.value = '配置版本已变化。你的输入仍保留，请刷新后重新核对。'
+    }
+  } finally {
+    busy.value = false
+  }
+}
+
+async function run(action: string, feature = false) {
+  busy.value = true
+  error.value = ''
+  try {
+    const accepted = await runtime.submit(action, feature)
+    if (accepted.operation_id) {
+      const result = await runtime.waitFor(accepted.operation_id)
+      if (result.status === 'success') ElMessage.success(runtime.labelFor(result.task) + '已完成')
+      else ElMessage.warning(result.error || '操作未完成')
+    } else {
+      ElMessage.success('操作已完成')
+    }
+  } catch (cause) {
+    error.value = errorMessage(cause)
+    ElMessage.error(error.value)
+  } finally {
+    busy.value = false
+  }
+}
+
+function operationLabel(action: string) {
+  return ({ daily: '运行每日流程', nightly: '运行晚间查漏', explore: '开始探索',
+    'market-on': '开启坊市监控', 'market-off': '关闭坊市监控',
+    'dual-on': '开启双修', 'dual-off': '关闭双修',
+    'beichuangong-on': '开启传功提醒', 'beichuangong-off': '关闭传功提醒' } as Record<string, string>)[action] ?? action
+}
+</script>
+
+<template>
+  <section class="page-stack">
+    <div class="page-heading">
+      <div><p class="page-kicker">功能设置</p><h1>{{ page.title }}</h1><p>{{ page.summary }}</p></div>
+      <span v-if="version" class="version-chip">配置版本 {{ version }}</span>
+    </div>
+
+    <div v-if="error" class="notice notice-error" role="alert">{{ error }}</div>
+    <div v-if="saved" class="notice notice-success" role="status">{{ saved }}</div>
+
+    <section class="content-panel config-panel" :aria-busy="busy">
+      <div class="panel-heading"><div><h2>配置</h2><p>修改后保存，变更只覆盖本页字段。</p></div></div>
+      <div v-if="busy && !schema.length" class="empty-state">正在读取配置…</div>
+      <div v-else class="field-grid">
+        <template v-for="field in selectedFields" :key="field.name">
+          <div class="field-row" :class="{ 'field-wide': field.type === 'secret' || field.name === 'ws_url' }">
+            <div class="field-copy">
+              <label :for="'field-' + field.name">{{ field.label }}</label>
+              <small v-if="field.desc">{{ field.desc }}</small>
+              <small class="apply-label">{{ applyLabel(field.apply_mode) }}</small>
+            </div>
+            <div class="field-control">
+              <el-switch v-if="field.type === 'bool'" :id="'field-' + field.name"
+                         v-model="values[field.name]" inline-prompt active-text="开" inactive-text="关" />
+              <el-select v-else-if="field.choices" :id="'field-' + field.name"
+                         v-model="values[field.name]" class="control-input">
+                <el-option v-for="choice in field.choices" :key="choice" :label="choice" :value="choice" />
+                <el-option v-if="field.type === 'enum_nullable'" label="关闭自动探索" :value="null" />
+              </el-select>
+              <div v-else-if="field.type === 'secret'" class="secret-field">
+                <el-input v-model="secretDraft" type="password" show-password autocomplete="new-password"
+                          :placeholder="field.secret_status?.configured ? field.secret_status.masked : '尚未设置'" />
+                <el-button v-if="field.secret_status?.configured" text type="danger"
+                           @click="clearSecret = !clearSecret">{{ clearSecret ? '取消清除' : '清除令牌' }}</el-button>
+                <small v-if="clearSecret">保存后会清除已保存的令牌。</small>
+              </div>
+              <el-input-number v-else-if="['int', 'float'].includes(field.type)"
+                               :id="'field-' + field.name" v-model="values[field.name]"
+                               :min="field.min" :max="field.max" controls-position="right" />
+              <el-input v-else :id="'field-' + field.name" v-model="values[field.name]"
+                        :type="field.name.includes('password') ? 'password' : 'text'" class="control-input" />
+            </div>
+          </div>
+        </template>
+      </div>
+      <div class="panel-actions">
+        <el-button class="primary-button" type="primary" :loading="busy" @click="save">保存配置</el-button>
+        <span v-if="domain === 'advanced'">日志路径和保留天数在 Web 服务重启后生效。</span>
+      </div>
+    </section>
+
+    <section v-if="page.features?.length || page.actions?.length" class="content-panel action-panel">
+      <div class="panel-heading"><div><h2>运行操作</h2><p>单项任务会先读取最新面板状态。</p></div>
+        <span v-if="runtimeLabel" class="runtime-state-line">
+          当前{{ runtimeLabel }}{{ runtimeValue ? '已开启' : '已关闭' }}
+        </span>
+      </div>
+      <div class="action-row">
+        <el-button v-for="action in page.actions ?? []" :key="action"
+                   :loading="busy" @click="run(action)">{{ operationLabel(action) }}</el-button>
+        <el-button v-for="feature in page.features ?? []" :key="feature"
+                   :loading="busy" @click="run(feature, true)">执行{{ runtime.labelFor(feature) }}</el-button>
+      </div>
+    </section>
+  </section>
+</template>
