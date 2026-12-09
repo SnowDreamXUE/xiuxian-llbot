@@ -109,7 +109,8 @@ xiuxian-web/
 │   ├── runtime/          # BotRuntime 生命周期、调度
 │   ├── bot/              # 迁移的业务 Mixin（与旧版职责一致）
 │   └── web/              # JSON API、权限/CSRF 依赖与 SPA 路由
-└── frontend/             # Vue 控制台，部署时构建到 dist/
+├── webui/                # 前端构建产物（npm run build 直出此处，git 不追踪，部署时随项目上传）
+└── frontend/             # Vue 控制台源码（仅本机开发需要，部署无需上传）
 ```
 
 ## 复用 SnowLuma-web 数据库

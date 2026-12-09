@@ -39,7 +39,8 @@ xiaoxiao-llbot/
 │   ├── requirements.txt
 │   ├── migrations/           # MySQL 结构迁移脚本
 │   ├── run.py
-│   ├── frontend/             # Vue 控制台源码，部署时构建
+│   ├── webui/                # 前端构建产物（npm run build 直出此处，git 不追踪，部署时随项目上传）
+│   ├── frontend/             # Vue 控制台源码（仅本机开发需要，部署无需上传）
 │   └── app/                  # FastAPI 接口与机器人业务
 ├── OneBotButtonBridge/       # LLBot 插件：补回原生键盘数据，提供按钮点击 action
 └── LogCatch/                 # 事件采集工具：保存目标群原始事件
@@ -54,7 +55,7 @@ xiaoxiao-llbot/
 cd xiuxian-web/frontend
 npm ci
 npm run typecheck
-npm run build
+npm run build        # 产物直接输出到项目根的 webui/，部署时随项目上传
 cd ..
 # 4. 初始化并运行 Python 服务
 py -3.11 -m venv .venv

@@ -5,3 +5,6 @@ __pycache__/
 log/
 *.log
 .pytest_cache/
+
+# 前端构建产物（vite 直接输出到 webui/，git 不追踪）
+webui/

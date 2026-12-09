@@ -24,6 +24,8 @@ git clone <你的仓库地址> xiuxian-web
 # 方式二：本地上传 zip 后解压到 /www/wwwroot/xiuxian-web
 ```
 
+**前端产物**：本地在 `frontend/` 目录执行 `npm run build`，产物直接输出到项目根的 `webui/`。上传项目时**无需上传 `frontend/` 源码与 `node_modules/`**，只要保证 `webui/` 里的构建产物一并上传即可（git 不追踪 `webui/`，git clone 部署时需单独上传该目录）。
+
 确保目录里**没有** `.env`、`.venv`、`log/` 等本地产物（仓库本身不包含）。
 
 ## 3. 选择数据库
@@ -61,7 +63,7 @@ mysql -u <新数据库用户> -p xiuxian_web < snowluma_web_backup.sql
 DB_HOST=127.0.0.1
 DB_PORT=3306
 DB_NAME=xiuxian_web
-DB_USER=xiuxian
+DB_USER=你的数据库用户名
 DB_PASSWORD=你的数据库密码
 
 # python -c "import secrets; print(secrets.token_urlsafe(48))"

@@ -7,7 +7,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse, RedirectResponse
 
 router = APIRouter()
-FRONTEND_DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+FRONTEND_DIST = Path(__file__).resolve().parents[2] / "webui"
 SPA_PATHS = {
     "", "login", "daily/tasks", "daily/cooldown", "daily/realm",
     "extend/market", "extend/gift", "extend/herb", "captcha",
