@@ -183,6 +183,15 @@ function operationLabel(action: string) {
       <span v-if="version" class="version-chip">配置版本 {{ version }}</span>
     </div>
 
+    <div v-if="domain === 'market' || domain === 'cooldown'" class="notice">
+      <template v-if="domain === 'market'">
+        也可在目标群发送「/开启监控」或「/关闭监控」切换运行状态。
+      </template>
+      <template v-else>
+        也可在目标群发送「/开启传功提醒」或「/关闭传功提醒」切换运行状态。
+      </template>
+      仅高级设置中配置的管理员 QQ 可用。
+    </div>
     <div v-if="error" class="notice notice-error" role="alert">{{ error }}</div>
     <div v-if="saved" class="notice notice-success" role="status">{{ saved }}</div>
     <div v-if="conflict" class="notice notice-warning" role="status">

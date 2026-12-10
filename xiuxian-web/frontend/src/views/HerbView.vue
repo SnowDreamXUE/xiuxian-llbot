@@ -39,6 +39,9 @@ async function start() {
       <el-button class="primary-button" type="primary" :loading="busy || runtime.status?.herb_listing_active"
                  :disabled="!!runtime.status?.herb_listing_active" @click="start">开始上架</el-button>
     </section>
+    <div class="notice">
+      也可由管理员在目标群发送「/药材」启动。群聊和网页共用同一个上架任务，执行中重复触发会被拦截。
+    </div>
     <div v-if="latest" class="notice" :class="latest.includes('失败') ? 'notice-warning' : 'notice-success'">{{ latest }}</div>
   </section>
 </template>

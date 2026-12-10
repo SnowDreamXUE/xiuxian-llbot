@@ -212,6 +212,9 @@ function setDualTime(value: string | null) {
     <div class="page-heading">
       <div><p class="page-kicker">名单与计划</p><h1>{{ titles[kind] }}</h1><p>{{ descriptions[kind] }}</p></div>
     </div>
+    <div v-if="isDual" class="notice">
+      也可由管理员在目标群发送「/开启双修」或「/关闭双修」切换本次运行状态。
+    </div>
     <div v-if="error" class="notice notice-error" role="alert">{{ error }}</div>
     <section v-if="isGift" class="content-panel toggle-panel">
       <div class="field-row">
