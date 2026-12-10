@@ -59,6 +59,7 @@ function hoursAgo(hours: number): string {
 }
 
 export const state = {
+  passwords: { admin: 'mockpass123', observer: 'mockpass123', xiaoming: 'mockpass123' } as Record<string, string>,
   session: {
     active: false,
     username: '',
@@ -66,19 +67,21 @@ export const state = {
   },
   online: true,
   herbListingActive: false,
+  bountyReadyAt: Date.now() + 2 * 3600000,
   switches: {
     market_monitor: true,
     dual_cultivation: false,
     beichuangong: true,
   } as Record<string, boolean>,
+  completedFeatures: new Set<string>(),
   configVersion: 7,
   configValues: { ...DEFAULT_MAIN_VALUES } as Record<string, unknown>,
   accessConfigured: true,
   accessMasked: 'sk-****3f9a',
   lists: {
     'dual-partners': [
-      { dao_id: '114514', count: 2 },
-      { dao_id: '1919810', count: 1 },
+      { dao_id: '青崖客', count: 2 },
+      { dao_id: '云中鹤', count: 1 },
     ],
     'gift-whitelist': ['123456789', '987654321'],
     'custom-commands': [
@@ -87,7 +90,7 @@ export const state = {
       { time: '21:00', command: '闭关', count: 1, interval: 0, enabled: false },
     ],
     'captcha-providers': [
-      { id: 1, name: 'OpenAI 兼容', base_url: 'https://api.example.com/v1', model: 'gpt-4o-mini', enabled: true, api_key_configured: true, api_key_masked: 'sk-****c2d1' },
+      { id: 1, name: 'OpenAI', base_url: 'https://api.openai.com/v1', model: 'gpt-4o-mini', enabled: true, api_key_configured: true, api_key_masked: 'sk-****c2d1' },
     ],
   } as Record<string, unknown[]>,
   captcha: {
@@ -116,11 +119,13 @@ export const state = {
   statusCalls: 0,
 }
 
-// ---- 操作记录种子（含一条失败记录，便于总览页展示失败样式）----
+// ---- 操作记录种子覆盖启动、手动任务与失败状态 ----
 ;[
-  { task: 'start-bot', submitted_at: hoursAgo(6), status: 'success', result: { message: '机器人启动成功，OneBot 连接正常' }, error: null },
-  { task: 'daily', submitted_at: hoursAgo(2), status: 'success', result: { message: '每日流程完成：签到、丹药、宗门任务、悬赏令均已执行' }, error: null },
-  { task: 'herb', submitted_at: hoursAgo(1), status: 'failed', result: { status: 'failed', message: '没有可上架的药材' }, error: '没有可上架的药材' },
+  { task: 'daily', submitted_at: minutesAgo(18), status: 'success', result: { message: '每日流程完成：签到、丹药、宗门任务、悬赏令均已执行' }, error: null },
+  { task: 'feature:realm', submitted_at: minutesAgo(42), status: 'failed', result: { status: 'failed', message: '今日秘境探索次数已用尽' }, error: '今日秘境探索次数已用尽' },
+  { task: 'herb', submitted_at: hoursAgo(2), status: 'success', result: { message: '上架完成：3 种药材 12 份，2 份流拍' }, error: null },
+  { task: 'nightly', submitted_at: hoursAgo(5), status: 'success', result: { message: '晚间查漏完成：今日事项已全部完成' }, error: null },
+  { task: 'start-bot', submitted_at: hoursAgo(8), status: 'success', result: { message: '机器人启动成功，OneBot 连接正常' }, error: null },
 ].forEach(seed => {
   state.operations.push({
     operation_id: 'seed-' + seed.task,

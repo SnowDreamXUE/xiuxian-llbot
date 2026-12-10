@@ -304,9 +304,9 @@ function setDualTime(value: string | null) {
     </section>
 
     <el-dialog v-model="dialog" :title="dialogTitle" width="min(480px, 92vw)">
-      <el-form label-position="top" @submit.prevent="confirmDialog">
+      <el-form class="dialog-form-grid" label-position="top" @submit.prevent="confirmDialog">
         <template v-if="isGift">
-          <el-form-item label="QQ 号">
+          <el-form-item class="dialog-form-wide" label="QQ 号">
             <el-input v-model="giftForm.qq" inputmode="numeric" placeholder="输入 QQ 号" />
           </el-form-item>
         </template>
@@ -315,23 +315,23 @@ function setDualTime(value: string | null) {
             <el-input v-model="dualForm.dao_id" placeholder="道友道号" />
           </el-form-item>
           <el-form-item label="双修次数">
-            <el-input-number v-model="dualForm.count" :min="1" :max="100" />
+            <el-input-number v-model="dualForm.count" :min="1" :max="100" :controls="false" />
           </el-form-item>
         </template>
         <template v-else>
           <el-form-item label="执行时间">
             <el-time-picker v-model="commandForm.time" format="HH:mm" value-format="HH:mm" />
           </el-form-item>
-          <el-form-item label="指令">
+          <el-form-item class="dialog-form-wide" label="指令">
             <el-input v-model="commandForm.command" placeholder="输入要发送的游戏指令" />
           </el-form-item>
           <el-form-item label="重复次数">
-            <el-input-number v-model="commandForm.count" :min="1" :max="100" />
+            <el-input-number v-model="commandForm.count" :min="1" :max="100" :controls="false" />
           </el-form-item>
           <el-form-item label="间隔秒数">
-            <el-input-number v-model="commandForm.interval" :min="0" :max="3600" />
+            <el-input-number v-model="commandForm.interval" :min="0" :max="3600" :controls="false" />
           </el-form-item>
-          <el-form-item label="启用">
+          <el-form-item class="dialog-form-switch" label="启用">
             <el-switch v-model="commandForm.enabled" />
           </el-form-item>
         </template>

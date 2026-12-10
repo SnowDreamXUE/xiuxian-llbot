@@ -104,7 +104,7 @@ async function action(user: UserRow, name: string) {
     </section>
 
     <el-dialog v-model="dialog" title="创建用户" width="min(440px, 92vw)">
-      <el-form label-position="top" @submit.prevent="create">
+      <el-form class="dialog-form-grid" label-position="top" @submit.prevent="create">
         <el-form-item label="账号"><el-input v-model="form.username" autocomplete="off" /></el-form-item>
         <el-form-item label="临时密码"><el-input v-model="form.password" type="password" show-password autocomplete="new-password" /></el-form-item>
         <el-form-item label="角色"><el-select v-model="form.role"><el-option label="只读用户" value="viewer" /><el-option label="管理员" value="admin" /></el-select></el-form-item>

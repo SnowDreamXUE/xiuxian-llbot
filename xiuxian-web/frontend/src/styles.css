@@ -120,7 +120,8 @@ p { color: var(--muted); }
 .panel-heading { display: flex; align-items: center; justify-content: space-between; gap: 15px; margin-bottom: 20px; }
 .panel-heading p { margin: 0; font-size: 12px; }
 .field-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 32px; }
-.field-row { display: flex; min-height: 68px; align-items: center; justify-content: space-between; gap: 19px; border-bottom: 1px solid #e6eef3; }
+.field-row { display: flex; min-height: 76px; align-items: center; justify-content: space-between; gap: 19px; border-bottom: 1px solid #e6eef3; }
+.field-row.field-switch { min-height: 68px; }
 .field-row:last-child, .field-row:nth-last-child(2):nth-child(odd) { border-bottom-color: transparent; }
 .field-wide { grid-column: 1 / -1; }
 .field-copy { display: grid; min-width: 0; gap: 4px; }
@@ -128,7 +129,17 @@ p { color: var(--muted); }
 .field-copy small, .secret-field small { max-width: 340px; color: #8298a7; font-size: 11px; line-height: 1.5; }
 .field-copy .apply-label { color: #6d8ba0; }
 .field-control { display: flex; min-width: min(48%, 280px); justify-content: flex-end; }
-.field-control > .el-select, .field-control > .el-input, .field-control > .el-input-number { width: 100%; max-width: 290px; }
+.field-control > .el-select, .field-control > .el-input, .field-control > .el-input-number,
+.field-control > .el-date-editor { width: 100%; max-width: 290px; }
+.field-control > .el-input-number { max-width: 170px; }
+.field-control > .el-radio-group { flex: 0 0 auto; }
+.segmented-control { display: inline-flex; max-width: 100%; padding: 3px; border: 1px solid #dce7ee; border-radius: 9px; background: #f2f6f9; }
+.segmented-control .el-radio-button { flex: 1 1 auto; }
+.segmented-control .el-radio-button__inner { min-height: 30px; padding: 7px 12px; border: 0 !important; border-radius: 6px !important; background: transparent; box-shadow: none !important; color: #6b8190; font-size: 11px; line-height: 16px; white-space: nowrap; }
+.segmented-control .el-radio-button:first-child .el-radio-button__inner,
+.segmented-control .el-radio-button:last-child .el-radio-button__inner { border: 0; border-radius: 6px; }
+.segmented-control .el-radio-button__original-radio:checked + .el-radio-button__inner { background: #fff; color: var(--ice-deep); box-shadow: 0 1px 4px rgb(34 75 99 / 12%) !important; }
+.segmented-control .el-radio-button__original-radio:focus-visible + .el-radio-button__inner { outline: 2px solid #8fbed8; outline-offset: 2px; }
 .control-input { max-width: 340px; }
 .secret-field { display: grid; width: min(440px, 100%); gap: 6px; }
 .panel-actions { display: flex; align-items: center; gap: 15px; padding-top: 19px; }
@@ -259,9 +270,17 @@ p { color: var(--muted); }
   --el-button-hover-bg-color: var(--ice-soft);
 }
 .el-switch { --el-switch-on-color: var(--ice); --el-switch-off-color: #b6c4cf; }
-.el-input, .el-select, .el-input-number, .el-date-editor { --el-input-border-color: #d6e1ea; --el-input-hover-border-color: #95b6ca; --el-input-focus-border-color: var(--ice); }
-.el-input__wrapper, .el-select__wrapper { box-shadow: 0 0 0 1px #d6e1ea inset !important; background: #fff; }
-.el-input__wrapper.is-focus, .el-select__wrapper.is-focused { box-shadow: 0 0 0 1px var(--ice) inset !important; }
+.el-input, .el-select, .el-input-number, .el-date-editor { --el-input-border-color: #dce6ed; --el-input-hover-border-color: #9ab9cb; --el-input-focus-border-color: var(--ice); --el-input-bg-color: #fbfdfe; }
+.el-input__wrapper, .el-select__wrapper, .el-textarea__inner { border-radius: 8px; box-shadow: 0 0 0 1px #dce6ed inset !important; background: #fbfdfe; transition: box-shadow .16s ease, background .16s ease; }
+.el-input__wrapper.is-focus, .el-select__wrapper.is-focused, .el-textarea__inner:focus { box-shadow: 0 0 0 1px var(--ice) inset !important; background: #fff; }
+.el-input-number .el-input__wrapper { border-radius: 8px; }
+.el-form-item { margin-bottom: 19px; }
+.el-form-item__label { padding-bottom: 7px; color: #496273; font-size: 12px; font-weight: 600; line-height: 1.4; }
+.el-dialog .el-input, .el-dialog .el-select, .el-dialog .el-input-number, .el-dialog .el-date-editor { width: 100%; }
+.el-dialog .el-input-number { max-width: 180px; }
+.dialog-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 20px; }
+.dialog-form-wide { grid-column: 1 / -1; }
+.dialog-form-switch { display: flex; align-items: center; min-height: 51px; }
 .el-table { --el-table-header-bg-color: #f2f7fa; --el-table-tr-bg-color: var(--paper); --el-table-row-hover-bg-color: #eff6fa; --el-table-border-color: #e5edf3; --el-table-header-text-color: #6d8292; --el-table-text-color: #3e5766; font-size: 12px; }
 .el-table th.el-table__cell { font-weight: 600; }
 .el-dialog { --el-dialog-bg-color: var(--paper); border-radius: 15px; }
@@ -281,6 +300,10 @@ p { color: var(--muted); }
   .nav-scrim { position: fixed; z-index: 20; inset: 0; display: block; width: 100%; border: 0; background: rgb(18 38 52 / 22%); }
   .dashboard-grid { grid-template-columns: minmax(0, 1fr) minmax(270px, .9fr); }
   .progress-panel { grid-row: auto; grid-column: 1 / -1; }
+  .field-grid { grid-template-columns: minmax(0, 1fr); }
+  .field-wide { grid-column: auto; }
+  .dialog-form-grid { grid-template-columns: minmax(0, 1fr); }
+  .dialog-form-wide { grid-column: auto; }
 }
 @media (max-width: 640px) {
   h1 { font-size: 33px; }
@@ -302,7 +325,10 @@ p { color: var(--muted); }
   .field-wide { grid-column: auto; }
   .field-row, .field-row:nth-last-child(2):nth-child(odd) { min-height: 76px; border-bottom: 1px solid #e6eef3; }
   .field-control { min-width: 42%; }
-  .field-control > .el-select, .field-control > .el-input, .field-control > .el-input-number { max-width: 185px; }
+  .field-control > .el-select, .field-control > .el-input, .field-control > .el-input-number,
+  .field-control > .el-date-editor { max-width: 185px; }
+  .field-row:has(.segmented-control) { align-items: flex-start; flex-direction: column; gap: 10px; padding: 14px 0; }
+  .field-row:has(.segmented-control) .field-control { width: 100%; min-width: 0; justify-content: flex-start; }
   .table-toolbar { flex-wrap: wrap; }
   .table-toolbar > * { flex: 1; min-width: 140px; }
   .pagination-row { align-items: flex-start; flex-direction: column; gap: 8px; }

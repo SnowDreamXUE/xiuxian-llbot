@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { ElDialog, ElForm, ElFormItem, ElTable, ElTableColumn } from 'element-plus'
+import { ElDialog, ElForm, ElFormItem, ElRadioButton, ElRadioGroup, ElTable, ElTableColumn } from 'element-plus'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { api, ApiError, errorMessage } from '../api'
 import { formatTime } from '../format'
@@ -181,28 +181,28 @@ function advanceVersion(previous: number, next: number) {
     <div v-if="pending" class="notice notice-warning">
       机器人正在等待验证。请前往 QQ 群处理验证码，通过后自动恢复任务。
     </div>
-    <section class="content-panel" aria-label="验证码状态">
-      <dl class="runtime-details">
+    <section v-if="pending || captchaStatus?.last_reason" class="content-panel" aria-label="验证码状态">
+      <dl class="runtime-details captcha-details">
         <div><dt>开始时间</dt><dd>{{ formatTime(captchaStatus?.started_at) }}</dd></div>
         <div><dt>到期时间</dt><dd>{{ formatTime(captchaStatus?.expires_at) }}</dd></div>
         <div><dt>最近通知原因</dt><dd>{{ captchaStatus?.last_reason ?? '—' }}</dd></div>
-        <div><dt>通知接收人</dt><dd>{{ mainValues.admin_qq ? '已配置' : '未配置' }}</dd></div>
       </dl>
     </section>
 
     <section id="captcha-settings" class="content-panel">
       <div class="panel-heading"><div><h2>识别与通知</h2><p>识别失败会转入 QQ 人工处理。</p></div></div>
       <div class="field-grid">
-        <div class="field-row"><div class="field-copy"><label>AI 识别</label><small>关闭后验证码直接交给人工处理。</small></div>
-          <el-switch v-model="settings.enabled" /></div>
-        <div class="field-row"><div class="field-copy"><label>通知方式</label><small>发送到群聊或管理员私聊。</small></div>
-          <el-select v-model="mainValues.captcha_notify_mode">
-            <el-option label="群聊并提醒管理员" value="group" /><el-option label="私聊管理员" value="private" />
-          </el-select></div>
+        <div class="field-row field-switch"><div class="field-copy"><label for="captcha-enabled">AI 识别</label><small>关闭后验证码直接交给人工处理。</small></div>
+          <el-switch id="captcha-enabled" v-model="settings.enabled" /></div>
+        <div class="field-row"><div class="field-copy"><label id="captcha-notify-label">通知方式</label><small>{{ mainValues.admin_qq ? '通知已配置的管理员。' : '请先在高级设置中填写管理员 QQ。' }}</small></div>
+          <el-radio-group v-model="mainValues.captcha_notify_mode" aria-labelledby="captcha-notify-label" class="segmented-control">
+            <el-radio-button value="group">群聊提醒</el-radio-button>
+            <el-radio-button value="private">私聊管理员</el-radio-button>
+          </el-radio-group></div>
         <div class="field-row"><div class="field-copy"><label for="captcha-timeout">识别超时</label><small>秒</small></div>
-          <el-input-number id="captcha-timeout" v-model="settings.timeout" :min="5" :max="600" /></div>
+          <el-input-number id="captcha-timeout" v-model="settings.timeout" :min="5" :max="600" :controls="false" /></div>
         <div class="field-row"><div class="field-copy"><label for="captcha-confidence">置信度阈值</label><small>识别结果的最低可信度</small></div>
-          <el-input-number id="captcha-confidence" v-model="settings.confidence_threshold" :min="0.01" :max="1" :step="0.01" :precision="2" /></div>
+          <el-input-number id="captcha-confidence" v-model="settings.confidence_threshold" :min="0.01" :max="1" :step="0.01" :precision="2" :controls="false" /></div>
         <div class="field-row field-wide"><div class="field-copy"><label for="click-action">按钮 action</label><small>由 OneBotButtonBridge 提供。</small></div>
           <el-input id="click-action" v-model="settings.click_action" /></div>
       </div>
@@ -251,15 +251,15 @@ function advanceVersion(previous: number, next: number) {
     </section>
 
     <el-dialog v-model="providerDialog" :title="providerDialogTitle" width="min(480px, 92vw)">
-      <el-form label-position="top" @submit.prevent="confirmProviderDialog">
+      <el-form class="dialog-form-grid" label-position="top" @submit.prevent="confirmProviderDialog">
         <el-form-item label="名称"><el-input v-model="providerForm.name" /></el-form-item>
         <el-form-item label="模型"><el-input v-model="providerForm.model" placeholder="gpt-4o-mini" /></el-form-item>
-        <el-form-item label="服务地址"><el-input v-model="providerForm.base_url" placeholder="https://api.example.com/v1" /></el-form-item>
-        <el-form-item label="API 密钥">
+        <el-form-item class="dialog-form-wide" label="服务地址"><el-input v-model="providerForm.base_url" placeholder="https://api.openai.com/v1" /></el-form-item>
+        <el-form-item class="dialog-form-wide" label="API 密钥">
           <el-input v-model="providerForm.api_key" type="password" show-password autocomplete="new-password"
                     :placeholder="providerForm.api_key_configured ? providerForm.api_key_masked + '（留空保留）' : '请输入服务商密钥'" />
         </el-form-item>
-        <el-form-item label="启用"><el-switch v-model="providerForm.enabled" /></el-form-item>
+        <el-form-item class="dialog-form-switch" label="启用"><el-switch v-model="providerForm.enabled" /></el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="providerDialog = false">取消</el-button>

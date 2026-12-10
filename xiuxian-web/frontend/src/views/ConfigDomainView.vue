@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElRadioButton, ElRadioGroup } from 'element-plus'
 import { api, ApiError, errorMessage } from '../api'
 import { formatTime } from '../format'
 import { featureState, useRuntime } from '../stores/runtime'
@@ -63,7 +63,10 @@ const domains: Record<string, { title: string; summary: string; fields: string[]
 }
 
 const page = computed(() => domains[props.domain] ?? domains.tasks)
-const selectedFields = computed(() => schema.value.filter(field => page.value.fields.includes(field.name)))
+const selectedFields = computed(() => page.value.fields
+  .flatMap(name => schema.value.filter(field => field.name === name)))
+const usesSegments = (field: Field) => (field.choices?.length ?? 0) > 0
+  && (field.choices?.length ?? 0) + Number(field.type === 'enum_nullable') <= 3
 const runtimeValue = computed(() => {
   if (props.domain === 'market') return runtime.status?.runtime_switches.market_monitor
   if (props.domain === 'cooldown') return runtime.status?.runtime_switches.beichuangong
@@ -81,7 +84,6 @@ const applyLabel = (mode?: string) => ({
   'next-web-start': '下次 Web 启动时生效',
   'hot-reload': '保存后热生效',
 }[mode ?? 'hot-reload'] ?? '保存后生效')
-
 onMounted(load)
 
 async function load() {
@@ -189,37 +191,54 @@ function operationLabel(action: string) {
     </div>
 
     <section class="content-panel config-panel" :aria-busy="busy">
-      <div class="panel-heading"><div><h2>配置</h2><p>修改后保存，变更只覆盖本页字段。</p></div></div>
+      <div class="panel-heading"><div><h2>配置</h2><p>保存后应用本页设置。</p></div></div>
       <div v-if="busy && !schema.length" class="empty-state">正在读取配置…</div>
       <div v-else class="field-grid">
         <template v-for="field in selectedFields" :key="field.name">
-          <div class="field-row" :class="{ 'field-wide': field.type === 'secret' || field.name === 'ws_url' }">
+          <div class="field-row" :class="{
+            'field-wide': field.type === 'secret' || ['ws_url', 'log_file'].includes(field.name),
+            'field-switch': field.type === 'bool',
+          }">
             <div class="field-copy">
-              <label :for="'field-' + field.name">
+              <label :id="'label-' + field.name" :for="usesSegments(field) ? undefined : 'field-' + field.name">
                 {{ field.name === 'default_state' ? '任务完成后的角色状态' : field.label }}
               </label>
-              <small v-if="field.desc">{{ field.desc }}</small>
-              <small class="apply-label">{{ applyLabel(field.apply_mode) }}</small>
+              <small v-if="field.name === 'realm_type'">秘境与秘域共享每日探索次数。</small>
+              <small v-else-if="field.desc">{{ field.desc }}</small>
+              <small v-if="field.apply_mode && field.apply_mode !== 'hot-reload'" class="apply-label">{{ applyLabel(field.apply_mode) }}</small>
             </div>
             <div class="field-control">
               <el-switch v-if="field.type === 'bool'" :id="'field-' + field.name"
-                         v-model="values[field.name]" inline-prompt active-text="开" inactive-text="关" />
+                         v-model="values[field.name]" />
+              <el-radio-group v-else-if="usesSegments(field)"
+                              :model-value="values[field.name] ?? ''"
+                              :aria-labelledby="'label-' + field.name"
+                              @update:model-value="values[field.name] = $event === '' ? null : $event"
+                              class="segmented-control">
+                <el-radio-button v-for="choice in field.choices" :key="choice" :value="choice">
+                  {{ choice }}
+                </el-radio-button>
+                <el-radio-button v-if="field.type === 'enum_nullable'" value="">不自动</el-radio-button>
+              </el-radio-group>
               <el-select v-else-if="field.choices" :id="'field-' + field.name"
-                         v-model="values[field.name]" class="control-input">
-                <el-option v-for="choice in field.choices" :key="choice" :label="choice" :value="choice" />
-                <el-option v-if="field.type === 'enum_nullable'" label="尚未选择" value="" />
+                         v-model="values[field.name]" :clearable="field.type === 'enum_nullable'"
+                         placeholder="不自动" class="control-input">
+                <el-option v-for="choice in field.choices" :key="choice"
+                           :label="choice" :value="choice" />
               </el-select>
               <div v-else-if="field.type === 'secret'" class="secret-field">
-                <el-input v-model="secretDraft" type="password" show-password autocomplete="new-password"
+                <el-input :id="'field-' + field.name" v-model="secretDraft" type="password" show-password
+                          :disabled="clearSecret" autocomplete="new-password"
                           :placeholder="field.secret_status?.configured ? field.secret_status.masked : '尚未设置'" />
                 <el-button v-if="field.secret_status?.configured" text type="danger"
                            @click="clearSecret = !clearSecret">{{ clearSecret ? '取消清除' : '清除令牌' }}</el-button>
                 <small v-if="clearSecret">保存后会清除已保存的令牌。</small>
               </div>
-              <el-input-number v-else-if="['int', 'float'].includes(field.type)"
+              <el-input-number v-else-if="['int', 'float'].includes(field.type) && field.name !== 'group_id'"
                                :id="'field-' + field.name" v-model="values[field.name]"
-                               :min="field.min" :max="field.max" controls-position="right" />
+                               :min="field.min" :max="field.max" :controls="false" />
               <el-input v-else :id="'field-' + field.name" v-model="values[field.name]"
+                        :inputmode="field.type.startsWith('qq') || field.name === 'group_id' ? 'numeric' : undefined"
                         :type="field.name.includes('password') ? 'password' : 'text'" class="control-input" />
             </div>
           </div>
@@ -232,7 +251,7 @@ function operationLabel(action: string) {
       </div>
     </section>
 
-    <section v-if="page.features?.length || page.actions?.length" class="content-panel action-panel">
+    <section v-if="page.features?.length || flowActions.length" class="content-panel action-panel">
       <div class="panel-heading"><div><h2>运行操作</h2><p>单项任务会先读取最新面板状态。</p></div>
         <span v-if="runtimeLabel" class="runtime-state-line">
           <span>当前{{ runtimeLabel }}{{ runtimeValue === undefined ? '状态未知' : runtimeValue ? '已开启' : '已关闭' }}</span>
