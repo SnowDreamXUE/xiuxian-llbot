@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { ElTimePicker } from 'element-plus'
 import { computed, onMounted, ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElDialog, ElForm, ElFormItem, ElTable, ElTableColumn } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { api, errorMessage } from '../api'
 import { useRuntime } from '../stores/runtime'
 
@@ -26,6 +27,21 @@ const isGift = computed(() => props.kind === 'gift')
 const isDual = computed(() => props.kind === 'dual')
 const isCustom = computed(() => props.kind === 'custom')
 
+const dialog = ref(false)
+const editIndex = ref(-1)
+// 各名单条目的业务名称：替换通用的「条目」措辞
+const noun = computed(() => ({ gift: 'QQ', dual: '双修对象', custom: '指令' })[props.kind])
+const panelTitle = computed(() => ({ gift: 'QQ 名单', dual: '双修对象', custom: '指令' })[props.kind])
+const countText = computed(() => items.value.length
+  + ({ gift: ' 个', dual: ' 位', custom: ' 条' })[props.kind])
+const addLabel = computed(() => ({ gift: '添加 QQ', dual: '添加双修对象', custom: '添加指令' })[props.kind])
+const emptyText = computed(() => ({ gift: '名单为空，添加第一个 QQ 号。',
+  dual: '尚未添加双修对象。', custom: '尚未添加指令。' })[props.kind])
+const dialogTitle = computed(() => (editIndex.value >= 0 ? '编辑' : '添加') + noun.value)
+const giftForm = ref({ qq: '' })
+const dualForm = ref({ dao_id: '', count: 1 })
+const commandForm = ref({ time: '08:00', command: '', count: 1, interval: 0, enabled: true })
+
 onMounted(load)
 
 async function load() {
@@ -39,8 +55,15 @@ async function load() {
     version.value = listResult.version
     mainVersion.value = configResult.version
     mainValues.value = configResult.values
-    if (isGift.value) items.value = listResult.items.map(value => ({ qq: value }))
-    else items.value = listResult.items.map(value => ({ ...value }))
+    if (isGift.value) {
+      // 兼容历史脏数据：条目可能是字符串或 { qq } 对象，统一归一化为字符串
+      items.value = listResult.items.map((value: any) => ({
+        qq: typeof value === 'object' && value !== null
+          ? String((value as any).qq ?? '') : String(value ?? ''),
+      }))
+    } else {
+      items.value = listResult.items.map((value: any) => ({ ...value }))
+    }
   } catch (cause) {
     error.value = errorMessage(cause)
   } finally {
@@ -48,13 +71,76 @@ async function load() {
   }
 }
 
-function addItem() {
-  if (isGift.value) items.value.push({ qq: '' })
-  else if (isDual.value) items.value.push({ dao_id: '', count: 1 })
-  else items.value.push({ time: '08:00', command: '', count: 1, interval: 0, enabled: true })
+function openCreate() {
+  editIndex.value = -1
+  if (isGift.value) giftForm.value = { qq: '' }
+  else if (isDual.value) dualForm.value = { dao_id: '', count: 1 }
+  else commandForm.value = { time: '08:00', command: '', count: 1, interval: 0, enabled: true }
+  dialog.value = true
 }
 
-function removeItem(index: number) {
+function openEdit(index: number) {
+  editIndex.value = index
+  const item = items.value[index]
+  if (isGift.value) giftForm.value = { qq: String(item.qq ?? '') }
+  else if (isDual.value) {
+    dualForm.value = { dao_id: String(item.dao_id ?? ''), count: Number(item.count) || 1 }
+  } else {
+    commandForm.value = {
+      time: item.time, command: item.command, count: item.count,
+      interval: item.interval, enabled: !!item.enabled,
+    }
+  }
+  dialog.value = true
+}
+
+function confirmDialog() {
+  if (isGift.value) {
+    const qq = giftForm.value.qq.trim()
+    if (!/^\d{1,16}$/.test(qq)) {
+      ElMessage.warning('QQ 号必须是 1-16 位数字')
+      return
+    }
+    if (editIndex.value >= 0) items.value[editIndex.value].qq = qq
+    else items.value.push({ qq })
+  } else if (isDual.value) {
+    const daoId = dualForm.value.dao_id.trim()
+    if (!daoId) {
+      ElMessage.warning('道号不能为空')
+      return
+    }
+    if (editIndex.value >= 0) {
+      items.value[editIndex.value].dao_id = daoId
+      items.value[editIndex.value].count = dualForm.value.count
+    } else {
+      items.value.push({ dao_id: daoId, count: dualForm.value.count })
+    }
+  } else {
+    const command = commandForm.value.command.trim()
+    if (!command) {
+      ElMessage.warning('指令不能为空')
+      return
+    }
+    const record = { ...commandForm.value, command }
+    if (editIndex.value >= 0) items.value[editIndex.value] = record
+    else items.value.push(record)
+  }
+  dialog.value = false
+}
+
+function describeItem(item: Record<string, any>): string {
+  if (isGift.value) return 'QQ ' + (item.qq || '（空）')
+  if (isDual.value) return item.dao_id || '（空）'
+  return item.time + ' · ' + (item.command || '（空）')
+}
+
+async function removeItem(index: number) {
+  try {
+    await ElMessageBox.confirm(
+      '确定移除「' + describeItem(items.value[index]) + '」？移除后需保存名单才会生效。',
+      '移除' + noun.value, { confirmButtonText: '移除', cancelButtonText: '取消', type: 'warning' },
+    )
+  } catch { return }
   items.value.splice(index, 1)
 }
 
@@ -153,51 +239,107 @@ function setDualTime(value: string | null) {
         </div>
       </div>
     </section>
-    <section :id="listKey" class="content-panel list-panel" :aria-busy="busy">
-      <div class="panel-heading"><div><h2>条目</h2><p>{{ items.length }} 项</p></div>
-        <el-button @click="addItem">添加条目</el-button></div>
+    <section :id="listKey" class="content-panel table-panel" :aria-busy="busy">
+      <div class="panel-heading"><div><h2>{{ panelTitle }}</h2><p>{{ countText }}</p></div>
+        <el-button @click="openCreate">{{ addLabel }}</el-button></div>
 
       <div v-if="busy && !items.length" class="empty-state">正在读取名单…</div>
-      <div v-else-if="!items.length" class="empty-state">列表为空，添加第一项开始配置。</div>
+      <el-table v-else :data="items" stripe :empty-text="emptyText">
+        <el-table-column label="#" width="60">
+          <template #default="{ $index }">{{ $index + 1 }}</template>
+        </el-table-column>
 
-      <div v-else-if="isGift" class="editor-list">
-        <div v-for="(item, index) in items" :key="index" class="editor-row gift-row">
-          <span class="row-grip" aria-hidden="true">⋮⋮</span>
-          <el-input v-model="item.qq" :aria-label="'QQ 号 ' + (index + 1)" inputmode="numeric" placeholder="输入 QQ 号" />
-          <el-button link type="danger" @click="removeItem(index)">移除</el-button>
-        </div>
-      </div>
+        <el-table-column v-if="isGift" label="QQ 号" min-width="180">
+          <template #default="{ row }">{{ row.qq || '—' }}</template>
+        </el-table-column>
 
-      <div v-else-if="isDual" class="editor-list">
-        <div v-for="(item, index) in items" :key="index" class="editor-row dual-row">
-          <span class="row-grip" aria-hidden="true">⋮⋮</span>
-          <el-input v-model="item.dao_id" :aria-label="'道号 ' + (index + 1)" placeholder="道友道号" />
-          <el-input-number v-model="item.count" :min="1" :max="100" aria-label="双修次数" />
-          <el-button link type="danger" @click="removeItem(index)">移除</el-button>
-        </div>
-      </div>
+        <template v-else-if="isDual">
+          <el-table-column label="道号" min-width="160">
+            <template #default="{ row }">{{ row.dao_id || '—' }}</template>
+          </el-table-column>
+          <el-table-column label="双修次数" width="110">
+            <template #default="{ row }">{{ row.count }}</template>
+          </el-table-column>
+        </template>
 
-      <div v-else class="editor-list command-list">
-        <article v-for="(item, index) in items" :key="index" class="command-row">
-          <div class="row-order">
-            <el-button link :disabled="index === 0" :aria-label="'上移第 ' + (index + 1) + ' 条'"
-                       @click="moveItem(index, -1)">↑</el-button>
-            <el-button link :disabled="index === items.length - 1" :aria-label="'下移第 ' + (index + 1) + ' 条'"
-                       @click="moveItem(index, 1)">↓</el-button>
-          </div>
-          <el-time-picker v-model="item.time" format="HH:mm" value-format="HH:mm" aria-label="执行时间" />
-          <el-input v-model="item.command" aria-label="指令" placeholder="输入要发送的游戏指令" />
-          <el-input-number v-model="item.count" :min="1" :max="100" aria-label="重复次数" />
-          <el-input-number v-model="item.interval" :min="0" :max="3600" aria-label="间隔秒数" />
-          <el-switch v-model="item.enabled" aria-label="启用指令" />
-          <el-button link type="danger" @click="removeItem(index)">移除</el-button>
-        </article>
-      </div>
+        <template v-else>
+          <el-table-column label="执行时间" width="100">
+            <template #default="{ row }">{{ row.time }}</template>
+          </el-table-column>
+          <el-table-column label="指令" min-width="160" show-overflow-tooltip>
+            <template #default="{ row }">{{ row.command }}</template>
+          </el-table-column>
+          <el-table-column label="次数" width="80">
+            <template #default="{ row }">{{ row.count }}</template>
+          </el-table-column>
+          <el-table-column label="间隔" width="90">
+            <template #default="{ row }">{{ row.interval }} 秒</template>
+          </el-table-column>
+          <el-table-column label="状态" width="100">
+            <template #default="{ row }">
+              <span class="status-chip" :class="row.enabled ? 'is-calm' : 'is-warning'">
+                <i></i>{{ row.enabled ? '已启用' : '已停用' }}</span>
+            </template>
+          </el-table-column>
+        </template>
+
+        <el-table-column label="操作" min-width="220">
+          <template #default="{ $index }">
+            <div class="table-actions">
+              <el-button v-if="!isGift" link :disabled="$index === 0"
+                         :aria-label="'上移第 ' + ($index + 1) + ' 条'" @click="moveItem($index, -1)">上移</el-button>
+              <el-button v-if="!isGift" link :disabled="$index === items.length - 1"
+                         :aria-label="'下移第 ' + ($index + 1) + ' 条'" @click="moveItem($index, 1)">下移</el-button>
+              <el-button link @click="openEdit($index)">编辑</el-button>
+              <el-button link type="danger" @click="removeItem($index)">移除</el-button>
+            </div>
+          </template>
+        </el-table-column>
+      </el-table>
 
       <div class="panel-actions">
         <el-button class="primary-button" type="primary" :loading="busy" @click="saveList">保存名单</el-button>
         <span v-if="saved" class="save-note">{{ saved }}</span>
       </div>
     </section>
+
+    <el-dialog v-model="dialog" :title="dialogTitle" width="min(480px, 92vw)">
+      <el-form label-position="top" @submit.prevent="confirmDialog">
+        <template v-if="isGift">
+          <el-form-item label="QQ 号">
+            <el-input v-model="giftForm.qq" inputmode="numeric" placeholder="输入 QQ 号" />
+          </el-form-item>
+        </template>
+        <template v-else-if="isDual">
+          <el-form-item label="道号">
+            <el-input v-model="dualForm.dao_id" placeholder="道友道号" />
+          </el-form-item>
+          <el-form-item label="双修次数">
+            <el-input-number v-model="dualForm.count" :min="1" :max="100" />
+          </el-form-item>
+        </template>
+        <template v-else>
+          <el-form-item label="执行时间">
+            <el-time-picker v-model="commandForm.time" format="HH:mm" value-format="HH:mm" />
+          </el-form-item>
+          <el-form-item label="指令">
+            <el-input v-model="commandForm.command" placeholder="输入要发送的游戏指令" />
+          </el-form-item>
+          <el-form-item label="重复次数">
+            <el-input-number v-model="commandForm.count" :min="1" :max="100" />
+          </el-form-item>
+          <el-form-item label="间隔秒数">
+            <el-input-number v-model="commandForm.interval" :min="0" :max="3600" />
+          </el-form-item>
+          <el-form-item label="启用">
+            <el-switch v-model="commandForm.enabled" />
+          </el-form-item>
+        </template>
+      </el-form>
+      <template #footer>
+        <el-button @click="dialog = false">取消</el-button>
+        <el-button type="primary" @click="confirmDialog">{{ editIndex >= 0 ? '保存修改' : '添加' }}</el-button>
+      </template>
+    </el-dialog>
   </section>
 </template>

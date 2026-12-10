@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElDialog, ElForm, ElFormItem, ElTable, ElTableColumn } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { api, ApiError, errorMessage } from '../api'
 import { formatTime } from '../format'
 import { useRuntime } from '../stores/runtime'
@@ -29,6 +30,11 @@ const pending = computed(() => !!runtime.status?.captcha_pending)
 const captchaStatus = computed(() => runtime.status?.captcha)
 const conflict = ref(false)
 
+const providerDialog = ref(false)
+const providerEditIndex = ref(-1)
+const providerDialogTitle = computed(() => (providerEditIndex.value >= 0 ? '编辑服务商' : '添加服务商'))
+const providerForm = ref<Provider>({ name: '', base_url: '', model: '', enabled: true, api_key: '' })
+
 onMounted(load)
 
 async function load() {
@@ -54,8 +60,50 @@ async function load() {
   }
 }
 
-function addProvider() {
-  providers.value.push({ name: '', base_url: '', model: '', enabled: true, api_key: '' })
+function openProviderCreate() {
+  providerEditIndex.value = -1
+  providerForm.value = { name: '', base_url: '', model: '', enabled: true, api_key: '' }
+  providerDialog.value = true
+}
+
+function openProviderEdit(index: number) {
+  providerEditIndex.value = index
+  providerForm.value = { ...providers.value[index], api_key: '' }
+  providerDialog.value = true
+}
+
+function confirmProviderDialog() {
+  const form = providerForm.value
+  const name = form.name.trim()
+  const baseUrl = form.base_url.trim()
+  if (!name) {
+    ElMessage.warning('名称不能为空')
+    return
+  }
+  if (!baseUrl) {
+    ElMessage.warning('服务地址不能为空')
+    return
+  }
+  const apiKey = form.api_key.trim()
+  if (providerEditIndex.value >= 0) {
+    const target = providers.value[providerEditIndex.value]
+    Object.assign(target, { name, base_url: baseUrl, model: form.model.trim(), enabled: form.enabled })
+    if (apiKey) target.api_key = apiKey
+  } else {
+    providers.value.push({ name, base_url: baseUrl, model: form.model.trim(), enabled: form.enabled, api_key: apiKey })
+  }
+  providerDialog.value = false
+}
+
+async function removeProvider(index: number) {
+  const provider = providers.value[index]
+  try {
+    await ElMessageBox.confirm(
+      '确定移除「' + (provider.name || '未命名服务商') + '」？移除后需保存服务商列表才会生效。',
+      '移除服务商', { confirmButtonText: '移除', cancelButtonText: '取消', type: 'warning' },
+    )
+  } catch { return }
+  providers.value.splice(index, 1)
 }
 
 async function saveSettings() {
@@ -108,10 +156,6 @@ async function saveProviders() {
   } finally {
     busy.value = false
   }
-}
-
-function removeProvider(index: number) {
-  providers.value.splice(index, 1)
 }
 
 function advanceVersion(previous: number, next: number) {
@@ -168,30 +212,59 @@ function advanceVersion(previous: number, next: number) {
       </div>
     </section>
 
-    <section id="captcha-providers" class="content-panel">
+    <section id="captcha-providers" class="content-panel table-panel">
       <div class="panel-heading"><div><h2>AI 服务商</h2><p>密钥只显示脱敏状态。留空表示保留已存密钥。</p></div>
-        <el-button @click="addProvider">添加服务商</el-button></div>
-      <div v-if="!providers.length" class="empty-state">尚未配置服务商。</div>
-      <div v-else class="provider-list">
-        <article v-for="(provider, index) in providers" :key="provider.id ?? 'new-' + index" class="provider-row">
-          <div class="provider-title">
-            <strong>{{ provider.name || '新服务商' }}</strong>
-            <el-switch v-model="provider.enabled" active-text="启用" />
-            <el-button link type="danger" @click="removeProvider(index)">移除</el-button>
-          </div>
-          <div class="field-grid">
-            <div class="field-row"><label :for="'provider-name-' + index">名称</label><el-input :id="'provider-name-' + index" v-model="provider.name" /></div>
-            <div class="field-row"><label :for="'provider-model-' + index">模型</label><el-input :id="'provider-model-' + index" v-model="provider.model" /></div>
-            <div class="field-row field-wide"><label :for="'provider-url-' + index">服务地址</label><el-input :id="'provider-url-' + index" v-model="provider.base_url" /></div>
-            <div class="field-row field-wide"><label :for="'provider-key-' + index">API 密钥</label>
-              <el-input :id="'provider-key-' + index" v-model="provider.api_key" type="password" show-password autocomplete="new-password"
-                        :placeholder="provider.api_key_configured ? provider.api_key_masked : '请输入服务商密钥'" />
+        <el-button @click="openProviderCreate">添加服务商</el-button></div>
+      <el-table :data="providers" stripe empty-text="尚未配置服务商。">
+        <el-table-column label="名称" min-width="150">
+          <template #default="{ row }">{{ row.name || '未命名' }}</template>
+        </el-table-column>
+        <el-table-column label="模型" min-width="130">
+          <template #default="{ row }">{{ row.model || '—' }}</template>
+        </el-table-column>
+        <el-table-column label="服务地址" min-width="200" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.base_url || '—' }}</template>
+        </el-table-column>
+        <el-table-column label="API 密钥" width="140">
+          <template #default="{ row }">
+            <span v-if="row.api_key_configured">{{ row.api_key_masked }}</span>
+            <span v-else class="muted">未配置</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="启用" width="100">
+          <template #default="{ row }">
+            <span class="status-chip" :class="row.enabled ? 'is-calm' : 'is-warning'">
+              <i></i>{{ row.enabled ? '已启用' : '已停用' }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" min-width="120">
+          <template #default="{ $index }">
+            <div class="table-actions">
+              <el-button link @click="openProviderEdit($index)">编辑</el-button>
+              <el-button link type="danger" @click="removeProvider($index)">移除</el-button>
             </div>
-          </div>
-        </article>
-      </div>
+          </template>
+        </el-table-column>
+      </el-table>
       <div class="panel-actions"><el-button class="primary-button" type="primary" :disabled="!providersVersion || conflict" :loading="busy"
                                             @click="saveProviders">保存服务商</el-button></div>
     </section>
+
+    <el-dialog v-model="providerDialog" :title="providerDialogTitle" width="min(480px, 92vw)">
+      <el-form label-position="top" @submit.prevent="confirmProviderDialog">
+        <el-form-item label="名称"><el-input v-model="providerForm.name" /></el-form-item>
+        <el-form-item label="模型"><el-input v-model="providerForm.model" placeholder="gpt-4o-mini" /></el-form-item>
+        <el-form-item label="服务地址"><el-input v-model="providerForm.base_url" placeholder="https://api.example.com/v1" /></el-form-item>
+        <el-form-item label="API 密钥">
+          <el-input v-model="providerForm.api_key" type="password" show-password autocomplete="new-password"
+                    :placeholder="providerForm.api_key_configured ? providerForm.api_key_masked + '（留空保留）' : '请输入服务商密钥'" />
+        </el-form-item>
+        <el-form-item label="启用"><el-switch v-model="providerForm.enabled" /></el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="providerDialog = false">取消</el-button>
+        <el-button type="primary" @click="confirmProviderDialog">{{ providerEditIndex >= 0 ? '保存修改' : '添加' }}</el-button>
+      </template>
+    </el-dialog>
   </section>
 </template>

@@ -71,6 +71,9 @@ const runtimeValue = computed(() => {
 })
 const runtimeLabel = computed(() => props.domain === 'market' ? '坊市监控'
   : props.domain === 'cooldown' ? '被传功提醒' : '')
+// 开关对（xxx-on/off）收敛为面板标题的运行开关，只留流程类操作在页脚
+const flowActions = computed(() => (page.value.actions ?? [])
+  .filter(action => !action.endsWith('-on') && !action.endsWith('-off')))
 const panel = computed(() => runtime.status?.daily_panel)
 const applyLabel = (mode?: string) => ({
   'controlled-reconnect': '保存后受控重连',
@@ -158,6 +161,11 @@ async function run(action: string, feature = false) {
   }
 }
 
+function toggleRuntime(value: string | number | boolean) {
+  const prefix = props.domain === 'market' ? 'market' : 'beichuangong'
+  void run(prefix + (value ? '-on' : '-off'))
+}
+
 function operationLabel(action: string) {
   return ({ daily: '运行每日流程', nightly: '运行晚间查漏', explore: '开始探索',
     'market-on': '开启坊市监控', 'market-off': '关闭坊市监控',
@@ -227,12 +235,15 @@ function operationLabel(action: string) {
     <section v-if="page.features?.length || page.actions?.length" class="content-panel action-panel">
       <div class="panel-heading"><div><h2>运行操作</h2><p>单项任务会先读取最新面板状态。</p></div>
         <span v-if="runtimeLabel" class="runtime-state-line">
-          当前{{ runtimeLabel }}{{ runtimeValue === undefined ? '状态未知' : runtimeValue ? '已开启' : '已关闭' }}
+          <span>当前{{ runtimeLabel }}{{ runtimeValue === undefined ? '状态未知' : runtimeValue ? '已开启' : '已关闭' }}</span>
+          <el-switch :model-value="!!runtimeValue" :disabled="!runtime.status?.online || runtimeValue === undefined"
+                     @change="toggleRuntime" />
         </span>
       </div>
       <p v-if="domain === 'realm' && runtime.status?.secret_realm_active">探索或手动接管正在执行。</p>
       <div v-if="page.features?.length" class="feature-list">
-        <div v-for="feature in page.features" :key="feature" class="feature-line">
+        <div v-for="feature in page.features" :key="feature"
+             class="feature-line" :class="{ 'is-actionable': domain !== 'realm' }">
           <span class="feature-status-mark" :class="'state-' + panel?.features?.[feature]?.state"></span>
           <span class="feature-name">{{ runtime.labelFor(feature) }}</span>
           <small>{{ featureState(panel?.features?.[feature]) }}
@@ -241,18 +252,18 @@ function operationLabel(action: string) {
             </template>
             <template v-if="panel?.state === 'stale'"> · 快照已过期</template>
           </small>
-        </div>
-      </div>
-      <div class="action-row">
-        <el-button v-for="action in page.actions ?? []" :key="action"
-                   :loading="busy" :disabled="!runtime.status?.online"
-                   @click="run(action)">{{ operationLabel(action) }}</el-button>
-        <template v-if="domain !== 'realm'">
-          <el-button v-for="feature in page.features ?? []" :key="feature"
+          <el-button v-if="domain !== 'realm'" class="feature-run-button" size="small"
                      :loading="busy" :disabled="!runtime.status?.online || (domain === 'cooldown'
                        && (panel?.state !== 'fresh' || panel.features?.[feature]?.state !== 'ready'))"
-                     @click="run(feature, true)">执行{{ runtime.labelFor(feature) }}</el-button>
-        </template>
+                     :aria-label="'执行' + runtime.labelFor(feature)"
+                     @click="run(feature, true)">执行</el-button>
+        </div>
+      </div>
+      <div v-if="flowActions.length" class="flow-actions">
+        <el-button v-for="(action, index) in flowActions" :key="action"
+                   :class="{ 'primary-button': index === 0 }" :type="index === 0 ? 'primary' : undefined"
+                   :loading="busy" :disabled="!runtime.status?.online"
+                   @click="run(action)">{{ operationLabel(action) }}</el-button>
       </div>
     </section>
   </section>
