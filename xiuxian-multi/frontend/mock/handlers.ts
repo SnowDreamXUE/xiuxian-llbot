@@ -129,6 +129,23 @@ function checkVersion(body: Body, version: number) {
   if (body.version !== version) fail(409, '配置已被其他请求修改，请刷新后重试')
 }
 
+function validWebSocketAddress(value: unknown): boolean {
+  if (typeof value !== 'string' || /\s|#/.test(value)) return false
+  try {
+    const url = new URL(value)
+    const credentials = new Set([
+      'apikey', 'auth', 'authorization', 'authtoken', 'password',
+      'secret', 'token', 'accesstoken', 'bearertoken', 'key',
+    ])
+    return ['ws:', 'wss:'].includes(url.protocol) && !!url.hostname && url.port !== '0'
+      && !url.username && !url.password
+      && [...url.searchParams.keys()].every(name =>
+        !credentials.has(name.toLowerCase().replace(/[^a-z0-9]/g, '')))
+  } catch {
+    return false
+  }
+}
+
 function replaceProviders(body: Body, original: Provider[]): Provider[] {
   if (!Array.isArray(body.providers)) fail(422, 'providers 必须是对象列表')
   return body.providers.map(row => {
@@ -324,6 +341,7 @@ export function handleMock({ method, url, body, cookies, csrf }: Request): MockR
       checkVersion(body, account.version)
       const values = body.values as Body
       if (!values || Object.keys(values).some(key => !fields.some(field => field.name === key))) fail(422, '字段不可修改')
+      if ('ws_url' in values && !validWebSocketAddress(values.ws_url)) fail(422, 'WebSocket 地址无效或包含凭据')
       for (const [key, value] of Object.entries(values)) {
         if (key === 'access_token') account.accessConfigured = Boolean(value)
         else account.config[key] = value
@@ -376,7 +394,7 @@ export function handleMock({ method, url, body, cookies, csrf }: Request): MockR
     const initial = body.initial_config as Body | undefined
     if (role === 'owner' && (!/^\d{1,16}$/.test(loginQq) || !botName || botName.length > 100
         || accounts.some(item => !item.identity.deleted_at && item.identity.login_qq === loginQq)
-        || !/^wss?:\/\//.test(String(initial?.ws_url)) || !/^[1-9]\d*$/.test(String(initial?.group_id)))) {
+        || !validWebSocketAddress(initial?.ws_url) || !/^[1-9]\d*$/.test(String(initial?.group_id)))) {
       fail(422, '请填写有效且未绑定的挂机 QQ、名称、连接地址和目标群')
     }
     const created = makeUser(username, role, password, true, true)

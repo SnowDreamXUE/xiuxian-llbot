@@ -37,7 +37,7 @@ npm --prefix frontend run build
 
 1. 管理员登录后进入「用户与挂机号」。创建管理员只需填写 Web 用户名与临时密码。创建 Owner 时还须填写档案名称、挂机 QQ、对应 LLBot 正向 WebSocket 地址、目标群号，以及端点配置所需的 access token。一个 Owner 绑定一个档案，挂机 QQ 创建后只读。
 2. Owner 登录后先改临时密码，随后进入自己的挂机档案，在连接、任务、名单、高级设置和验证码页面填写该档案的配置。
-3. 在对应 QQ 的 LLBot 实例启用 OneBot 11 正向 WebSocket，消息格式选「数组」。使用秘域、赠送确认或验证码按钮时，在同一个 LLBot 实例安装并启用仓库的 OneBotButtonBridge。插件说明见 [OneBotButtonBridge](../OneBotButtonBridge/README.md)。
+3. 在对应 QQ 的 LLBot 实例启用 OneBot 11 正向 WebSocket，消息格式选「数组」。访问令牌填写在专用字段中。使用秘域、赠送确认或验证码按钮时，在同一个 LLBot 实例安装并启用仓库的 OneBotButtonBridge。插件说明见 [OneBotButtonBridge](../OneBotButtonBridge/README.md)。
 4. 从总览手动启动档案，核对 Web 记录中 `get_login_info` 校验出的 QQ、目标群和按钮操作回执。完成核验后可由管理员在用户管理中打开自动启动。连接显示实际 QQ 不匹配时，核对 LLBot 登录身份和端点路由。确需换挂机 QQ 时重新建档。
 
 同一个 QQ 从旧版交接时，先关闭旧版的自动启动并停止该 Bot，确认旧版连接及调度已停止。再在多账户控制台建档、填写业务配置并手动启动。回退前先停用新版对应档案的自动启动并停止它，再恢复旧版。两个 Web 站点可并存，同一个挂机 QQ 只交由一个实例运行。
@@ -66,4 +66,4 @@ mysql -h 127.0.0.1 -u restore_user -p xiuxian_multi_restore < xiuxian_multi.sql
 
 先创建独立的空恢复库和对应权限，再执行导入。恢复副本把 `DB_NAME` 临时指向恢复库并使用原密钥，运行 `python -m app.cli check-db` 验证产品标记、档案数、schema 和加密字段。核对后再决定切换反向代理后的服务所用数据库。恢复演练时先保持 Web 停止，以免副本的自动启动档案同时接管已有 QQ。备份仅包含数据库，历史磁盘日志可按保留要求另行归档。
 
-真实 LLBot 与按钮回执属于上线验收。每个档案应分别记录登录 QQ、插件版本、对应的群消息与操作回执。
+真实 LLBot、按钮回执和目标主机的检查项见 [待验证清单](PENDING_VALIDATION.md)。

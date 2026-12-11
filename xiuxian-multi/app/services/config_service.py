@@ -11,7 +11,7 @@ from ..models.orm import (
 )
 from ..secrets import SecretBox
 from .config_schema import (FIELD_DEFS, FIELD_NAMES, SECRET_FIELDS, ConfigError,
-                            validate_field, validate_full_config)
+                            validate_field, validate_full_config, validate_ws_url)
 
 
 class VersionConflict(RuntimeError):
@@ -81,6 +81,11 @@ class ConfigService:
                     values[name] = validate_field(name, raw)
                 except ConfigError:
                     values[name] = raw
+        if not include_secrets:
+            try:
+                validate_ws_url(values["ws_url"])
+            except ConfigError:
+                values["ws_url"] = ""
         values["self_qq"] = int(account.login_qq)
         values["version"] = row.version
         values["auto_start"] = bool(account.auto_start)
@@ -103,6 +108,7 @@ class ConfigService:
         """Build the decrypted, runtime-only configuration for one account."""
         account = self._account(db, account_id)
         values = self.get_account_config(db, account_id, include_secrets=True)
+        validate_ws_url(values["ws_url"])
         captcha = db.get(AccountCaptchaSetting, account_id)
         if captcha is None:
             raise ValueError("验证码设置尚未初始化")

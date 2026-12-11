@@ -2,6 +2,7 @@
 """主配置字段模型：校验语义与旧版 app/config.py 保持一致，供 UI 展示元数据。"""
 
 import re
+from urllib.parse import parse_qsl, urlsplit
 
 CUSTOM_TIME_RE = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
 
@@ -198,9 +199,26 @@ def validate_field(name: str, value):
 
 
 def validate_ws_url(value: str) -> str:
-    if not str(value).startswith(("ws://", "wss://")):
-        raise ConfigError("WebSocket 地址必须是 ws:// 或 wss:// 开头")
-    return str(value)
+    if any(character.isspace() for character in value):
+        raise ConfigError("WebSocket 地址不能包含空白字符")
+    try:
+        url = urlsplit(value)
+        port = url.port
+    except ValueError:
+        raise ConfigError("WebSocket 地址格式无效") from None
+    if url.scheme not in {"ws", "wss"} or not url.hostname or port == 0 or "#" in value:
+        raise ConfigError("请填写包含主机名的 ws:// 或 wss:// 地址")
+    credential_fields = {
+        "apikey", "auth", "authorization", "authtoken", "password",
+        "secret", "token", "accesstoken", "bearertoken", "key",
+    }
+    query_fields = {
+        re.sub(r"[^a-z0-9]", "", field.lower())
+        for field, _ in parse_qsl(url.query, keep_blank_values=True)
+    }
+    if url.username is not None or url.password is not None or credential_fields & query_fields:
+        raise ConfigError("WebSocket 地址不能包含凭据，请使用单独的访问令牌字段")
+    return value
 
 
 def validate_full_config(values: dict) -> dict:

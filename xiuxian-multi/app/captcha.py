@@ -12,7 +12,7 @@ from threading import BoundedSemaphore
 from .parsers import get_keyboard_buttons
 
 try:
-    from openai import OpenAI
+    from openai import DefaultHttpxClient, OpenAI
 except ImportError:  # 允许未安装 SDK 时继续走人工兜底流程
     OpenAI = None
 
@@ -217,12 +217,14 @@ class CaptchaAI:
             provider["name"], provider["model"], prompt, challenge["image_url"],
         )
 
+        client = None
         try:
             client = OpenAI(
                 api_key=provider["api_key"],
                 base_url=base_url,
                 timeout=self.timeout,
                 max_retries=0,
+                http_client=DefaultHttpxClient(follow_redirects=False),
             )
             response = client.chat.completions.create(
                 model=provider["model"],
@@ -266,6 +268,9 @@ class CaptchaAI:
             )
         except Exception as error:
             raise CaptchaError(f"{provider['name']} SDK 调用失败：{error}") from error
+        finally:
+            if client is not None:
+                client.close()
 
         choices_result = getattr(response, "choices", None) or []
         if not choices_result:
