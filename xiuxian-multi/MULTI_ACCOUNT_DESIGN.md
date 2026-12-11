@@ -314,14 +314,22 @@ Pinia runtime store 以 `accountId` 参数执行 refresh、submit 和 waitFor。
 
 这一阶段建立独立的启动环境、数据模型和配置服务，供阶段 B 的运行时直接使用。
 
-- [ ] **A1 项目骨架**：建立独立 Python package、FastAPI app、Vue frontend、测试与启动入口。用户模型只接受 `admin`/`owner` 两个角色。检查从 `xiuxian-multi/` 自身即可安装、启动和构建，不依赖 `xiuxian-web` 工作目录或 Python import path。
-- [ ] **A2 部署隔离**：建立独立 `.env.example`、监听端口默认 8810、`logs/xiuxian-multi/bots/{account_id}.log` 与 `logs/xiuxian-multi/system/system.log`、独立 APP_SECRET_KEY、`xiuxian_multi_session`/`xiuxian_multi_csrf_preauth` cookie 名称和默认数据库名 `xiuxian_multi`。检查两个控制台同时打开时 cookie、端口和日志不会相互覆盖，账号日志文件不会混写。
-- [ ] **A3 空库 schema**：新增 `migrations/001_init.sql`，从空 MySQL 5.7 创建系统、档案、账号设置、名单、provider、审计、事件、bot 日志和系统日志表及 `xiuxian-multi` 产品标记。检查业务表从创建时即按 account_id 隔离，系统日志独立存储，active_login_qq 仅对活跃档案唯一，产品标记错误时不写数据库，重复执行安装检查不会生成重复 bootstrap 管理员。
-- [ ] **A4 bootstrap 与数据库检查**：实现 `migrate`、`check-db`、`bootstrap` 命令。检查空库可初始化、已有管理员时重复 bootstrap 被拒绝、所有新建 secret 可解密、错误数据库或 schema 版本给出明确提示。
+- [x] **A1 项目骨架**：建立独立 Python package、FastAPI app、Vue frontend、测试与启动入口。用户模型只接受 `admin`/`owner` 两个角色。检查从 `xiuxian-multi/` 自身即可安装、启动和构建，不依赖 `xiuxian-web` 工作目录或 Python import path。
+  - 检查记录：项目 `.venv` 安装 requirements 成功；`npm ci --offline --no-audit --no-fund`、`npm run typecheck`、`npm run build` 均通过。连接隔离 MySQL schema 后由 `python run.py` 启动成功，`GET /api/health` 返回 `xiuxian-multi`，首页返回 200。未连接 OneBot。
+- [x] **A2 部署隔离**：建立独立 `.env.example`、监听端口默认 8810、`logs/xiuxian-multi/bots/{account_id}.log` 与 `logs/xiuxian-multi/system/system.log`、独立 APP_SECRET_KEY、`xiuxian_multi_session`/`xiuxian_multi_csrf_preauth` cookie 名称和默认数据库名 `xiuxian_multi`。检查两个控制台同时打开时 cookie、端口和日志不会相互覆盖，账号日志文件不会混写。
+  - 检查记录：设置测试验证 8810、独立数据库名和 cookie 默认值；隔离日志测试验证两个 account_id 各写自己的文件，system 日志独立。MySQL 启动检查确认服务只监听 8810，未发起 OneBot 连接。B5 仍需补齐日志压缩、数据库队列及保留策略。
+- [x] **A3 空库 schema**：新增 `migrations/001_init.sql`，从空 MySQL 5.7 创建系统、档案、账号设置、名单、provider、审计、事件、bot 日志和系统日志表及 `xiuxian-multi` 产品标记。检查业务表从创建时即按 account_id 隔离，系统日志独立存储，active_login_qq 仅对活跃档案唯一，产品标记错误时不写数据库，重复执行安装检查不会生成重复 bootstrap 管理员。
+  - 检查记录：MySQL 5.7.44 空库 migration 建立 16 张表；重复运行 migrate 无重复写入；验证有效 QQ 唯一、软删除后可复用；对无标记及错误产品标记的隔离库运行 migrate 均拒绝且未新增表。
+- [x] **A4 bootstrap 与数据库检查**：实现 `migrate`、`check-db`、`bootstrap` 命令。检查空库可初始化、已有管理员时重复 bootstrap 被拒绝、所有新建 secret 可解密、错误数据库或 schema 版本给出明确提示。
+  - 检查记录：MySQL 上首次 bootstrap 成功，重复 bootstrap 被拒绝；check-db 验证账号 token 密文可解密；未知 schema 版本 999 被拒绝。命令使用本项目独立数据库配置。
 - [ ] **A5 新档案初始化**：创建档案时按新 schema 默认值初始化，不复制另一档案配置。首个账号不固定 ID，连接必填项和业务设置均从 UI 新建；验证码 AI 初始关闭。
-- [ ] **A6 空库安装与恢复演练**：用隔离空库完成建库、`migrate`、`check-db`、`bootstrap` 和恢复演练。验证误指向旧项目样本库时拒绝写入。用服务层或测试夹具验证建档；浏览器首次使用流程在 E1 核验。
-- [ ] **A7 档案配置与名单服务**：实现账号级读写、版本冲突检查、凭据加密和名单事务。用两套测试档案验证设置、名单排序、版本及密文写入互相独立。
-- [ ] **A8 用户创建与 AI 配置服务**：实现 admin-only 的 admin 用户创建，以及 Owner 与 bot 原子创建和一对一绑定；创建 owner 时必须填写挂机 QQ 且不可更改，角色创建后不可互换。实现账号自有 provider 与系统默认集合。验证重复 QQ、重复 owner 拒绝以及 admin/owner 的访问边界。
+  - 检查记录：`python -m unittest discover -s tests -v` 使用 SQLite 内存库创建两份不同 QQ 的新档案，验证账号默认值、绑定 QQ 和验证码 AI 初始关闭。服务层通过；建档 UI 尚未实现，任务保持待处理。
+- [x] **A6 空库安装与恢复演练**：用隔离空库完成建库、`migrate`、`check-db`、`bootstrap` 和恢复演练。验证误指向旧项目样本库时拒绝写入。用服务层或测试夹具验证建档；浏览器首次使用流程在 E1 核验。
+  - 检查记录：隔离 MySQL 5.7.44 schema 完成 migrate、check-db、bootstrap、双账号服务建档及密文检查；使用 mysqldump 恢复到独立空库，核对产品标记、3 个用户和 2 个 bot；无标记旧 schema 写入拒绝。三个临时 schema 已清理。未接入 OneBot。
+- [x] **A7 档案配置与名单服务**：实现账号级读写、版本冲突检查、凭据加密和名单事务。用两套测试档案验证设置、名单排序、版本及密文写入互相独立。
+  - 检查记录：`python -m unittest discover -s tests -v` 验证 account_id 隔离、版本冲突、登录 QQ 不可变、名单隔离、provider endpoint 变更必须重新填写 key，以及 token 密文存储。通过。
+- [x] **A8 用户创建与 AI 配置服务**：实现 admin-only 的 admin 用户创建，以及 Owner 与 bot 原子创建和一对一绑定；创建 owner 时必须填写挂机 QQ 且不可更改，角色创建后不可互换。实现账号自有 provider 与系统默认集合。验证重复 QQ、重复 owner 拒绝以及 admin/owner 的访问边界。
+  - 检查记录：MySQL 验证 owner/bot 一对一唯一、QQ 唯一及软删除后复用；SQLite 测试验证活跃 admin 才能创建用户、owner 不能管理系统 provider 或其他账号、provider key 加密与脱敏、endpoint 变更重新填写 key、验证码 provider 来源校验。API 权限回归和 endpoint allowlist 属于后续阶段。
 
 阶段 A 完成条件为 A1–A8 全部 `[x]`，并完成空库安装与恢复演练。
 
