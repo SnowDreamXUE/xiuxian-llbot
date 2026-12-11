@@ -9,6 +9,7 @@ import { featureState, useRuntime } from '../stores/runtime'
 const runtime = useRuntime()
 const accounts = useAccounts()
 const busy = ref(false)
+const cancelling = ref('')
 const status = computed(() => runtime.status)
 const panel = computed(() => status.value?.daily_panel)
 const features = computed(() => Object.entries(panel.value?.features ?? {}))
@@ -43,7 +44,9 @@ async function run(action: string, feature = false, enabled?: boolean) {
     if (accepted.operation_id) {
       const result = await runtime.waitFor(accepted.operation_id)
       if (result.status === 'success') ElMessage.success(result.result || `${runtime.labelFor(result.task)}已完成`)
-      else ElMessage.warning(result.result || operationLabels[result.status] || '操作未完成')
+      else if (result.status !== 'cancelled') {
+        ElMessage.warning(result.result || operationLabels[result.status] || '操作未完成')
+      }
     } else if (action === 'start' && accepted.completed === false) {
       ElMessage.warning(accepted.message || '连接尚未就绪，系统会继续重试')
     } else if (action === 'start') {
@@ -62,6 +65,21 @@ async function run(action: string, feature = false, enabled?: boolean) {
     ElMessage.error(errorMessage(cause))
   } finally {
     busy.value = false
+  }
+}
+
+async function cancelOperation(operationId: string) {
+  cancelling.value = operationId
+  try {
+    const result = await runtime.cancelOperation(operationId)
+    if (result.status === 'cancelled') ElMessage.success('操作已取消')
+    else ElMessage.info('操作已结束，请查看结果')
+  } catch (cause) {
+    if (!(cause instanceof DOMException && cause.name === 'AbortError')) {
+      ElMessage.error(errorMessage(cause))
+    }
+  } finally {
+    cancelling.value = ''
   }
 }
 </script>
@@ -185,6 +203,9 @@ async function run(action: string, feature = false, enabled?: boolean) {
         <small v-if="operation.error || operation.result" class="operation-summary">
           {{ operation.result }}
         </small>
+        <el-button v-if="operation.status === 'running'" link type="danger"
+                   :loading="cancelling === operation.operation_id" :disabled="!!cancelling"
+                   @click="cancelOperation(operation.operation_id)">取消操作</el-button>
       </div>
     </section>
     <section v-if="recentErrors.length" class="content-panel">

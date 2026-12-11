@@ -83,8 +83,9 @@ def create_db_engine(settings: Settings):
         password=settings.db_password, host=settings.db_host,
         port=settings.db_port, database=settings.db_name,
         query={"charset": "utf8mb4"})
+    # Web and bootstrap keep one connection checked out for the process lock.
     return create_engine(url, pool_pre_ping=True, pool_recycle=1800,
-        pool_size=settings.db_pool_size, max_overflow=0,
+        pool_size=max(2, settings.db_pool_size), max_overflow=0,
         connect_args={"connect_timeout": settings.db_connect_timeout,
                       "autocommit": False})
 
@@ -93,8 +94,9 @@ def create_server_engine(settings: Settings):
     url = URL.create("mysql+pymysql", username=settings.db_user,
         password=settings.db_password, host=settings.db_host,
         port=settings.db_port, query={"charset": "utf8mb4"})
+    # migrate holds the advisory lock while checking or creating the database.
     return create_engine(url, pool_pre_ping=True, pool_recycle=1800,
-        pool_size=1, max_overflow=0,
+        pool_size=2, max_overflow=0,
         connect_args={"connect_timeout": settings.db_connect_timeout,
                       "autocommit": False})
 

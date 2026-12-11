@@ -4,6 +4,8 @@ Independent multi-account QQ bot console. This project owns its Python package, 
 
 ## Local setup
 
+See [部署、备份恢复与排障](DEPLOY.md) and [首版说明](RELEASE_NOTES.md).
+
 1. Create a dedicated MySQL 5.7 server account for the application. The account needs permission to create the configured database on first install, then manage its schema.
 2. Copy `.env.example` to `.env`. Set the database connection and a unique `APP_SECRET_KEY` with at least 32 characters.
 3. Install Python dependencies with `python -m pip install -r requirements.txt`.

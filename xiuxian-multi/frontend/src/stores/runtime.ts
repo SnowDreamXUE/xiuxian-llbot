@@ -233,6 +233,16 @@ export const useRuntime = defineStore('runtime', () => {
     throw new Error('操作仍在运行，请稍后刷新状态')
   }
 
+  async function cancelOperation(operationId: string) {
+    const accountId = currentAccountId.value
+    if (accountId === null) throw new Error('请先选择挂机账号')
+    const signal = accountRequests.signal
+    const prefix = `/api/accounts/${accountId}/operations/${operationId}`
+    await api(`${prefix}/cancel`, 'POST', undefined, signal)
+    if (signal.aborted) throw signal.reason
+    return waitFor(operationId)
+  }
+
   function labelFor(task: string) {
     return taskNames[task.replace('feature:', '')] ?? task
   }
@@ -243,5 +253,5 @@ export const useRuntime = defineStore('runtime', () => {
   }
 
   return { status, events, operations, lastError, currentAccountId,
-    setAccount, refresh, startPolling, submit, waitFor, labelFor, reset }
+    setAccount, refresh, startPolling, submit, waitFor, cancelOperation, labelFor, reset }
 })
