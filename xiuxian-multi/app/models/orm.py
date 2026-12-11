@@ -145,6 +145,7 @@ class BotLog(Base):
 
     id: Mapped[int] = mapped_column(IDENTIFIER, primary_key=True, autoincrement=True)
     account_id: Mapped[int] = mapped_column(ForeignKey("bot_accounts.id"), index=True)
+    qq: Mapped[str | None] = mapped_column(String(16), nullable=True)
     level: Mapped[str] = mapped_column(String(16))
     message: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(3), server_default=func.now(3))

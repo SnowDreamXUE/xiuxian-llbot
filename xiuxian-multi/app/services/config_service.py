@@ -23,7 +23,6 @@ class VersionConflict(RuntimeError):
 def account_defaults(login_qq: str) -> dict:
     values = {field["name"]: field["default"] for field in FIELD_DEFS}
     values["self_qq"] = int(login_qq)
-    values["captcha_ai_enabled"] = False
     return values
 
 
@@ -85,10 +84,66 @@ class ConfigService:
         values["self_qq"] = int(account.login_qq)
         values["version"] = row.version
         values["auto_start"] = bool(account.auto_start)
+        captcha = db.get(AccountCaptchaSetting, account_id)
+        if captcha is None:
+            raise ValueError("验证码设置尚未初始化")
+        values["captcha_ai_enabled"] = bool(captcha.enabled)
+        values["captcha_provider_mode"] = captcha.provider_mode
+        values["captcha_ai_timeout"] = float(captcha.timeout_seconds)
+        values["captcha_ai_confidence_threshold"] = float(
+            captcha.confidence_threshold)
+        values["captcha_click_action"] = captcha.click_action
         values["secret_status"] = {
             name: {"configured": name in stored and bool(stored[name].field_value)}
             for name in SECRET_FIELDS
         }
+        return values
+
+    def load_bot_config(self, db: Session, account_id: int) -> dict:
+        """Build the decrypted, runtime-only configuration for one account."""
+        account = self._account(db, account_id)
+        values = self.get_account_config(db, account_id, include_secrets=True)
+        captcha = db.get(AccountCaptchaSetting, account_id)
+        if captcha is None:
+            raise ValueError("验证码设置尚未初始化")
+        values.pop("version", None)
+        values.pop("secret_status", None)
+        values["account_id"] = account.id
+        values["bot_name"] = account.name
+        values["account_enabled"] = bool(account.enabled)
+        values["auto_start"] = bool(account.auto_start)
+        values["captcha_provider_mode"] = captcha.provider_mode
+        values["captcha_ai_enabled"] = bool(captcha.enabled)
+        values["captcha_ai_timeout"] = float(captcha.timeout_seconds)
+        values["captcha_ai_confidence_threshold"] = float(
+            captcha.confidence_threshold)
+        values["captcha_click_action"] = captcha.click_action
+
+        provider_scope = ("system" if captcha.provider_mode == "default"
+                          else "account")
+        provider_account_id = (None if provider_scope == "system"
+                               else account_id)
+        providers = db.scalars(select(CaptchaProvider).where(
+            CaptchaProvider.scope == provider_scope,
+            CaptchaProvider.account_id == provider_account_id,
+            CaptchaProvider.enabled.is_(True)).order_by(
+                CaptchaProvider.sort_order))
+        values["captcha_ai_providers"] = [{
+            "name": provider.name,
+            "api_key": self.secret_box.decrypt(provider.api_key_enc),
+            "base_url": provider.base_url,
+            "model": provider.model,
+        } for provider in providers]
+        values["_dual_partners"] = [
+            (item["dao_id"], item["count"])
+            for item in self.list_items(db, account_id, "dual_partners")]
+        values["auto_gift_whitelist"] = [
+            item["qq"]
+            for item in self.list_items(db, account_id, "gift_whitelist")]
+        values["_custom_commands"] = [
+            {key: value for key, value in item.items() if key != "enabled"}
+            for item in self.list_items(db, account_id, "custom_commands")
+            if item["enabled"]]
         return values
 
     def save_account_config(self, db: Session, account_id: int, values: dict,

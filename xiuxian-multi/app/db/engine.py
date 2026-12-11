@@ -1,5 +1,7 @@
 """Database connection helpers and fail-closed product/schema checks."""
 
+from contextlib import contextmanager
+import hashlib
 from pathlib import Path
 
 from sqlalchemy import create_engine, inspect, text
@@ -10,6 +12,69 @@ from ..settings import Settings
 
 
 MIGRATIONS_DIR = Path(__file__).resolve().parents[2] / "migrations"
+
+
+class DatabaseProcessLockError(RuntimeError):
+    pass
+
+
+class DatabaseProcessLock:
+    """MySQL advisory lock held on one connection for the process lifetime."""
+
+    def __init__(self, connection, name: str):
+        self.connection = connection
+        self.name = name
+        self.connection_id = connection.execute(
+            text("SELECT CONNECTION_ID()")).scalar_one()
+        self._released = False
+
+    def assert_held(self) -> None:
+        try:
+            owner = self.connection.execute(text(
+                "SELECT IS_USED_LOCK(:name)"), {"name": self.name}).scalar_one_or_none()
+        except Exception as error:
+            raise DatabaseProcessLockError(
+                "数据库进程锁连接已失效") from error
+        if owner != self.connection_id:
+            raise DatabaseProcessLockError(
+                "xiuxian-multi 数据库进程锁已丢失")
+
+    def release(self) -> None:
+        if self._released:
+            return
+        try:
+            self.connection.execute(text(
+                "SELECT RELEASE_LOCK(:name)"), {"name": self.name})
+        finally:
+            self.connection.close()
+            self._released = True
+
+
+@contextmanager
+def database_process_lock(engine, database_name: str, timeout: int = 0):
+    lock = acquire_database_process_lock(engine, database_name, timeout)
+    try:
+        yield lock
+    finally:
+        lock.release()
+
+
+def acquire_database_process_lock(engine, database_name: str,
+                                  timeout: int = 0) -> DatabaseProcessLock:
+    database_digest = hashlib.sha256(database_name.encode("utf-8")).hexdigest()[:48]
+    lock_name = f"xiuxian_multi:{database_digest}"
+    connection = engine.connect()
+    try:
+        acquired = connection.execute(text(
+            "SELECT GET_LOCK(:name, :timeout)"),
+            {"name": lock_name, "timeout": timeout}).scalar_one_or_none()
+        if acquired != 1:
+            raise DatabaseProcessLockError(
+                "另一个 xiuxian-multi Web 或数据库维护进程正在运行")
+        return DatabaseProcessLock(connection, lock_name)
+    except BaseException:
+        connection.close()
+        raise
 
 
 def create_db_engine(settings: Settings):
