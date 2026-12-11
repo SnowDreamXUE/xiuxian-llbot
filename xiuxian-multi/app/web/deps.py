@@ -34,7 +34,8 @@ def _get_user(request: Request, token: str | None) -> dict:
             session.revoked_at = now
             raise HTTPException(status_code=401, detail="账号不可用")
         if user.must_change_password and request.url.path not in {
-                "/api/auth/me", "/api/auth/logout", "/api/auth/password"}:
+                "/api/auth/me", "/api/auth/logout", "/api/auth/password",
+                "/api/auth/csrf"}:
             raise HTTPException(status_code=403, detail="请先修改临时密码")
         session.last_seen_at = now
         session.idle_expires_at = min(

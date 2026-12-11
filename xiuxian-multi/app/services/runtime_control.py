@@ -152,10 +152,24 @@ class RuntimeControlService:
                 account = db.get(BotAccount, account_id)
                 if account is None or account.deleted_at is not None:
                     raise ValueError("账号不存在")
+                config = self.config.get_account_config(db, account_id)
+                captcha = db.get(AccountCaptchaSetting, account_id)
                 return {"account_id": account_id, "name": account.name,
                         "self_qq": account.login_qq, "online": False,
                         "state": "stopping" if account_id in self.stopping_accounts
-                        else "stopped", "enabled": bool(account.enabled)}
+                        else "stopped", "enabled": bool(account.enabled),
+                        "ws_url": config.get("ws_url"),
+                        "group_id": config.get("group_id"),
+                        "runtime_switches": {
+                            "market_monitor": bool(config.get("market_monitor")),
+                            "dual_cultivation": bool(config.get("dual_cultivation")),
+                            "beichuangong": bool(config.get("task_beichuangong_enabled")),
+                        },
+                        "captcha_ai_enabled": bool(captcha and captcha.enabled),
+                        "captcha_provider_mode": captcha.provider_mode if captcha else "custom",
+                        "captcha_provider_available": self.config.provider_availability(db, account_id).get(
+                            f"{captcha.provider_mode}_available", False) if captcha else False,
+                        "recent_errors": [], "log_storage": self.logs.storage_status()}
         status = runtime.get_status()
         status.update({"account_id": account_id,
                        "name": runtime.cfg.get("bot_name", ""),

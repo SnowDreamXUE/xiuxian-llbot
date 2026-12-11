@@ -42,7 +42,7 @@ export function errorMessage(error: unknown): string {
 
 export async function api<T>(
   path: string,
-  method: 'GET' | 'POST' | 'PUT' = 'GET',
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' = 'GET',
   body?: unknown,
   signal?: AbortSignal,
 ): Promise<T> {
@@ -58,10 +58,12 @@ export async function api<T>(
     return await request<T>(path, {
       method,
       headers,
-      body: method === 'GET' ? undefined : JSON.stringify(body ?? {}),
+      body: method === 'GET' || method === 'DELETE'
+        ? undefined : JSON.stringify(body ?? {}),
       signal,
     })
   } catch (error) {
+    if (signal?.aborted) throw signal.reason
     if (error instanceof ApiError && path !== '/api/auth/login' && path !== '/api/auth/me') {
       if (error.status === 401) onSessionIssue('expired')
       if (isPasswordRequired(error)) onSessionIssue('password')

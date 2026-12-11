@@ -16,9 +16,11 @@ interface Field {
   min?: number
   max?: number
   secret_status?: { configured: boolean; masked: string }
+  read_only?: boolean
 }
 
-const props = defineProps<{ domain: string }>()
+const props = defineProps<{ domain: string; accountId: string }>()
+const accountPath = computed(() => `/api/accounts/${Number(props.accountId)}`)
 const runtime = useRuntime()
 const schema = ref<Field[]>([])
 const values = ref<Record<string, any>>({})
@@ -57,8 +59,8 @@ const domains: Record<string, { title: string; summary: string; fields: string[]
   },
   advanced: {
     title: '高级设置', summary: '连接节奏、通知对象和日志设置。',
-    fields: ['bot_auto_start', 'admin_qq', 'send_interval', 'api_timeout', 'reply_timeout',
-      'reconnect_initial_seconds', 'reconnect_max_seconds', 'debug', 'log_file', 'log_backup_days'],
+    fields: ['admin_qq', 'captcha_notify_mode', 'send_interval', 'api_timeout', 'reply_timeout',
+      'reconnect_initial_seconds', 'reconnect_max_seconds', 'debug'],
   },
 }
 
@@ -92,12 +94,12 @@ async function load() {
   conflict.value = false
   try {
     const [schemaResult, configResult] = await Promise.all([
-      api<{ fields: Field[] }>('/api/schema'),
-      api<{ version: number; values: Record<string, any> }>('/api/config/main'),
+      api<{ fields: Field[] }>(`${accountPath.value}/config/schema`),
+      api<Record<string, any>>(`${accountPath.value}/config`),
     ])
     schema.value = schemaResult.fields
-    values.value = configResult.values
-    version.value = configResult.version
+    values.value = configResult
+    version.value = Number(configResult.version ?? 0)
     secretDraft.value = ''
     clearSecret.value = false
   } catch (cause) {
@@ -113,6 +115,7 @@ async function save() {
   saved.value = ''
   const changed: Record<string, unknown> = {}
   for (const field of selectedFields.value) {
+    if (field.read_only) continue
     if (field.type === 'secret') {
       if (clearSecret.value) changed[field.name] = null
       else if (secretDraft.value) changed[field.name] = secretDraft.value
@@ -122,12 +125,12 @@ async function save() {
   }
   try {
     const result = await api<{ version: number; application: { applied?: boolean; reason?: string; error?: string } }>(
-      '/api/config/main', 'PUT', { version: version.value, values: changed })
+      `${accountPath.value}/config`, 'PUT', { version: version.value, values: changed })
     version.value = result.version
     saved.value = result.application?.applied
       ? '配置已保存并应用'
       : result.application?.error
-        ? '配置已保存，但运行时应用失败：' + result.application.error
+        ? '配置已保存，' + result.application.error
         : result.application?.reason
           ? '配置已保存，' + result.application.reason
           : '配置已保存'
@@ -141,21 +144,23 @@ async function save() {
   }
 }
 
-async function run(action: string, feature = false) {
+async function run(action: string, feature = false, enabled?: boolean) {
   busy.value = true
   error.value = ''
   try {
-    const accepted = await runtime.submit(action, feature)
+    const accepted = await runtime.submit(action, feature, enabled)
     if (accepted.operation_id) {
       const result = await runtime.waitFor(accepted.operation_id)
       if (result.status === 'success') {
-        ElMessage.success(result.result?.message ?? runtime.labelFor(result.task) + '已完成')
+        ElMessage.success(result.result || runtime.labelFor(result.task) + '已完成')
       }
-      else ElMessage.warning(result.error || '操作未完成')
+      else ElMessage.warning(result.result || '操作未完成')
     } else {
-      ElMessage.success(typeof accepted.result === 'string' ? accepted.result : '操作已完成')
+      ElMessage.success(accepted.message ?? (accepted.stopped ? '挂机号已停止'
+        : accepted.applied ? '配置已应用' : '操作已完成'))
     }
   } catch (cause) {
+    if (cause instanceof DOMException && cause.name === 'AbortError') return
     error.value = errorMessage(cause)
     ElMessage.error(error.value)
   } finally {
@@ -164,8 +169,8 @@ async function run(action: string, feature = false) {
 }
 
 function toggleRuntime(value: string | number | boolean) {
-  const prefix = props.domain === 'market' ? 'market' : 'beichuangong'
-  void run(prefix + (value ? '-on' : '-off'))
+  const feature = props.domain === 'market' ? 'market_monitor' : 'beichuangong'
+  void run(feature, false, Boolean(value))
 }
 
 function operationLabel(action: string) {
@@ -218,10 +223,11 @@ function operationLabel(action: string) {
             </div>
             <div class="field-control">
               <el-switch v-if="field.type === 'bool'" :id="'field-' + field.name"
+                         :disabled="field.read_only"
                          v-model="values[field.name]" />
               <el-radio-group v-else-if="usesSegments(field)"
                               :model-value="values[field.name] ?? ''"
-                              :aria-labelledby="'label-' + field.name"
+                         :aria-labelledby="'label-' + field.name" :disabled="field.read_only"
                               @update:model-value="values[field.name] = $event === '' ? null : $event"
                               class="segmented-control">
                 <el-radio-button v-for="choice in field.choices" :key="choice" :value="choice">
@@ -231,24 +237,25 @@ function operationLabel(action: string) {
               </el-radio-group>
               <el-select v-else-if="field.choices" :id="'field-' + field.name"
                          v-model="values[field.name]" :clearable="field.type === 'enum_nullable'"
-                         placeholder="不自动" class="control-input">
+                         placeholder="不自动" class="control-input" :disabled="field.read_only">
                 <el-option v-for="choice in field.choices" :key="choice"
                            :label="choice" :value="choice" />
               </el-select>
               <div v-else-if="field.type === 'secret'" class="secret-field">
                 <el-input :id="'field-' + field.name" v-model="secretDraft" type="password" show-password
-                          :disabled="clearSecret" autocomplete="new-password"
-                          :placeholder="field.secret_status?.configured ? field.secret_status.masked : '尚未设置'" />
+                          :disabled="clearSecret || field.read_only" autocomplete="new-password"
+                          :placeholder="field.secret_status?.configured ? '已设置，留空表示保持原值' : '尚未设置'" />
                 <el-button v-if="field.secret_status?.configured" text type="danger"
                            @click="clearSecret = !clearSecret">{{ clearSecret ? '取消清除' : '清除令牌' }}</el-button>
                 <small v-if="clearSecret">保存后会清除已保存的令牌。</small>
               </div>
               <el-input-number v-else-if="['int', 'float'].includes(field.type) && field.name !== 'group_id'"
                                :id="'field-' + field.name" v-model="values[field.name]"
-                               :min="field.min" :max="field.max" :controls="false" />
+                               :min="field.min" :max="field.max" :controls="false" :disabled="field.read_only" />
               <el-input v-else :id="'field-' + field.name" v-model="values[field.name]"
                         :inputmode="field.type.startsWith('qq') || field.name === 'group_id' ? 'numeric' : undefined"
-                        :type="field.name.includes('password') ? 'password' : 'text'" class="control-input" />
+                        :type="field.name.includes('password') ? 'password' : 'text'"
+                        :disabled="field.read_only" class="control-input" />
             </div>
           </div>
         </template>
@@ -256,11 +263,10 @@ function operationLabel(action: string) {
       <div class="panel-actions">
         <el-button class="primary-button" type="primary" :disabled="!version || conflict"
                    :loading="busy" @click="save">保存配置</el-button>
-        <span v-if="domain === 'advanced'">日志路径和保留天数在 Web 服务重启后生效。</span>
       </div>
     </section>
 
-    <section v-if="page.features?.length || flowActions.length" class="content-panel action-panel">
+    <section v-if="page.features?.length || flowActions.length || runtimeLabel" class="content-panel action-panel">
       <div class="panel-heading"><div><h2>运行操作</h2><p>单项任务会先读取最新面板状态。</p></div>
         <span v-if="runtimeLabel" class="runtime-state-line">
           <span>当前{{ runtimeLabel }}{{ runtimeValue === undefined ? '状态未知' : runtimeValue ? '已开启' : '已关闭' }}</span>

@@ -329,21 +329,36 @@ class LogManager:
                 self.writer = None
 
     def storage_status(self) -> dict:
-        if self.writer is None:
-            return {"queued": 0, "dropped": 0, "failures": 0}
-        return self.writer.status()
+        return (self.writer.status() if self.writer is not None else
+                {"queued": 0, "dropped": 0, "failures": 0})
+
+    def _storage_roots(self) -> set[Path]:
+        bot_root, system_root = self.root.resolve(), self.system_root.resolve()
+        if bot_root in system_root.parents:
+            return {bot_root}
+        if system_root in bot_root.parents:
+            return {system_root}
+        return {bot_root, system_root}
+
+    def storage_report(self) -> dict:
+        writer_status = self.storage_status()
+        disk_bytes = 0
+        for root in self._storage_roots():
+            for path in root.rglob("*"):
+                if path.is_file():
+                    try:
+                        disk_bytes += path.stat().st_size
+                    except OSError:
+                        continue
+        return {**writer_status, "disk_bytes": disk_bytes,
+                "bot_log_path": str(self.root),
+                "system_log_path": str(self.system_root)}
 
     def cleanup_files(self) -> None:
         """Remove expired archives and oldest archives beyond the total cap."""
         cutoff = datetime.now().timestamp() - self.retention_days * 86400
         archives = []
-        bot_root = self.root.resolve()
-        system_root = self.system_root.resolve()
-        roots = {bot_root, system_root}
-        if bot_root in system_root.parents:
-            roots.discard(system_root)
-        elif system_root in bot_root.parents:
-            roots.discard(bot_root)
+        roots = self._storage_roots()
         with self._lock:
             for root in roots:
                 for path in root.rglob("*.gz"):

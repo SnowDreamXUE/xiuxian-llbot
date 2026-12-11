@@ -218,41 +218,29 @@ Web 角色 `admin` 与群内 `admin_qq` 是独立权限。`admin_qq` 只授权�
 | `GET /api/auth/me` | 返回当前用户角色、状态和是否需要首次改密 |
 | `POST /api/auth/password` | 首次登录或用户主动修改自己的密码 |
 | `GET /api/auth/csrf` | 获取写请求所需 CSRF token |
-| `GET /api/accounts` | admin 返回所有 bot；owner 仅返回自己的 bot，包含 enabled、auto_start 和运行状态 |
-| `POST /api/owners` | 仅 admin 创建 owner 用户与 bot；必填 Web 用户名、临时密码、bot 名称、挂机 QQ 和初始连接设置 |
-| `POST /api/admins` | 仅 admin 创建另一个 admin 用户；必填 Web 用户名和临时密码，不创建 bot |
-| `GET /api/users` | admin 查询 admin/owner 用户列表及启用状态，不返回密码或 secret |
-| `PATCH /api/users/{id}` | admin 启用/禁用 owner；禁用时撤销其所有会话，bot 默认继续运行 |
-| `POST /api/users/{id}/password-reset` | admin 重置 owner 临时密码并要求下次登录改密 |
-| `POST /api/users/{id}/sessions/revoke` | admin 撤销指定 owner 的所有 Web 会话 |
-| `GET /api/accounts/{id}` | 读取档案概要 |
-| `PATCH /api/accounts/{id}` | admin 或该 bot owner 修改名称；仅 admin 修改 enabled 和 auto_start。启用状态变更使用账号级生命周期锁；禁用时先停止 runtime，停止失败返回 `409` 且保留原状态 |
-| `DELETE /api/accounts/{id}` | 仅 admin 删除 bot 及其 owner；持有账号级生命周期锁并先停止 runtime，停止失败返回 `409`；成功后事务内软删除用户和档案并保留日志与审计快照 |
-| `GET /api/accounts/{id}/config/schema` | admin 或该 bot owner 获取字段元数据、脱敏 secret 状态和 apply mode |
-| `GET /api/accounts/{id}/config/main` | admin 或该 bot owner 获取可变配置和独立 version |
-| `PUT /api/accounts/{id}/config/main` | admin 或该 bot owner 按档案版本保存所有可变设置并重载该 runtime；login_qq 永不可修改 |
-| `GET/PUT /api/accounts/{id}/config/lists/{key}` | 读写档案专属名单，版本冲突返回 `409` |
-| `GET/PUT /api/accounts/{id}/config/captcha/settings` | 档案专属验证码选项和 provider 使用模式 |
-| `GET/PUT /api/accounts/{id}/config/captcha-providers` | admin 或该 bot owner 查看和维护当前档案自有 provider，不影响系统默认集合 |
-| `GET /api/accounts/{id}/status` | 该账号状态、运行开关、错误和连接身份 |
-| `GET /api/accounts/{id}/operations` | 该账号操作记录 |
-| `POST /api/accounts/{id}/operations/{operation_id}/cancel` | 取消该账号可取消的运行中操作 |
-| `POST /api/accounts/{id}/operations/{action}` | 对该账号执行启停、日常、探索、药材上架、开关和重载 |
-| `POST /api/accounts/{id}/operations/feature/{key}` | 对该账号执行单项功能 |
-| `GET /api/accounts/{id}/operations/{operation_id}` | 读取该账号的异步操作结果 |
-| `GET /api/system/logs` | admin 查询全局 bot 日志汇总，可按 QQ/account_id 筛选和分页 |
-| `GET /api/system/logs/accounts/{account_id}` | admin 查询指定 bot 账号的独立日志 |
-| `GET /api/accounts/{id}/logs` | admin 或该 bot owner 查询日志；owner 查询强制限定到本人档案 |
-| `GET /api/system/logs/system` | admin 查询独立的登录、Web 服务、数据库和 CLI 系统日志 |
-| `GET /api/accounts/{id}/events` | admin 或该 bot owner 分页查询该账号运行事件 |
-| `GET /api/system/audit-logs` | admin 查询全局审计记录 |
-| `GET /api/accounts/{id}/audit-logs` | admin 或该 bot owner 查询该 bot 的审计记录；owner 强制限定本人账号 |
-| `GET /api/system/captcha-default` | 管理员查看默认 provider 集合的脱敏配置状态 |
-| `PUT /api/system/captcha-default` | 管理员创建、更新或清空默认 provider 集合 |
-| `GET /api/system/settings/logging` | 管理员读取 bot/system 日志路径、轮转上限、保留策略、当前磁盘占用和独立版本 |
-| `PUT /api/system/settings/logging` | 管理员更新日志路径、轮转与保留策略；debug 热生效，路径和轮转设置下次 Web 启动生效 |
-| `GET /api/system/provider-hosts` | 管理员读取 AI provider endpoint allowlist |
-| `PUT /api/system/provider-hosts` | 管理员维护 AI provider endpoint allowlist |
+| `GET /api/accounts` | 管理员读取所有档案，Owner 读取本人档案 |
+| `GET/POST /api/admin/users` | 检查用户状态和绑定档案，创建管理员或在同一事务中创建 Owner 与 Bot |
+| `POST /api/admin/users/{id}/active` | 启用或停用用户。停用时撤销会话 |
+| `POST /api/admin/users/{id}/password` | 重置临时密码并要求下次登录改密 |
+| `POST /api/admin/users/{id}/revoke-sessions` | 撤销指定用户的全部 Web 会话 |
+| `GET/PATCH/DELETE /api/accounts/{id}` | 读取档案。Owner 可改名称，管理员可改名称、启用状态和自动启动。仅管理员可删除档案 |
+| `GET /api/accounts/{id}/config/schema` | 读取字段元数据、脱敏 secret 状态和生效方式 |
+| `GET/PUT /api/accounts/{id}/config` | 按档案版本读取和保存设置，写入后返回运行时应用结果 |
+| `GET/PUT /api/accounts/{id}/lists/{key}` | 读写档案专属名单，版本冲突返回 `409` |
+| `GET/PUT /api/accounts/{id}/captcha` | 验证码选项、provider 来源和可用状态 |
+| `GET/PUT /api/accounts/{id}/providers` | 查看脱敏状态和维护档案自有 provider |
+| `GET /api/accounts/{id}/status` | 读取连接身份、运行开关和错误 |
+| `GET/POST /api/accounts/{id}/operations` | 读取近期操作，或用 action 发起启停、日常、探索、药材、运行开关、重载和单项功能 |
+| `GET /api/accounts/{id}/operations/{operation_id}` | 查询该档案的异步操作结果 |
+| `POST /api/accounts/{id}/operations/{operation_id}/cancel` | 取消该档案正在运行的异步操作 |
+| `GET /api/accounts/{id}/events` | 查询档案近期运行事件 |
+| `GET /api/accounts/{id}/logs` | 查询单档案日志 |
+| `GET /api/admin/logs/bots` | 查询全局 Bot 日志，可按 qq 筛选 |
+| `GET /api/admin/logs/system` | 查询系统日志 |
+| `GET /api/admin/audit` | 查询全局审计记录 |
+| `GET/PUT/DELETE /api/captcha/providers` | 管理系统默认 provider 集合，读取时返回脱敏状态 |
+| `GET/PUT /api/admin/system-settings` | 管理日志路径、轮转、保留和 provider 域名名单 |
+| `GET /api/admin/log-storage` | 查询实际日志路径、磁盘占用和队列状况 |
 
 管理员创建 Owner 的 API 必须将用户与 bot 在一个数据库事务内创建，并强制首次改密。创建请求中的挂机 QQ 必填且唯一，成功后存入 `BotAccount.login_qq`，任何档案更新 API 都不能更改它。账号列表按 admin 全量、owner 自有 bot 返回。服务端从 URL 路径取得 account ID，Owner 访问他人 bot 返回 `404`，避免档案 ID 枚举。配置 API 移除登录 QQ 更新字段，对包含 `login_qq` 的写请求返回 `422`。Owner 可更新自己 bot 的名称、连接和业务设置；admin 管理用户生命周期和 bot 删除。删除 Owner 时持有账号级生命周期锁并先停止 bot runtime，只有停止成功后才在同一事务软删除用户与档案并撤销会话；停止失败时不提交删除并返回 `409`。QQ 在保留历史记录的同时可重新分配给新建 Owner。配置响应标记入库版本和 runtime 应用结果。配置持久化与 runtime 重载分成可追踪步骤，配置事务提交后即使重载失败也保留已保存版本，并向调用者返回明确的应用失败状态和重试入口，不能显示为已生效。
 
@@ -322,8 +310,8 @@ Pinia runtime store 以 `accountId` 参数执行 refresh、submit 和 waitFor。
   - 检查记录：MySQL 5.7.44 空库 migration 建立 16 张表；重复运行 migrate 无重复写入；验证有效 QQ 唯一、软删除后可复用；对无标记及错误产品标记的隔离库运行 migrate 均拒绝且未新增表。
 - [x] **A4 bootstrap 与数据库检查**：实现 `migrate`、`check-db`、`bootstrap` 命令。检查空库可初始化、已有管理员时重复 bootstrap 被拒绝、所有新建 secret 可解密、错误数据库或 schema 版本给出明确提示。
   - 检查记录：MySQL 上首次 bootstrap 成功，重复 bootstrap 被拒绝；check-db 验证账号 token 密文可解密；未知 schema 版本 999 被拒绝。命令使用本项目独立数据库配置。
-- [ ] **A5 新档案初始化**：创建档案时按新 schema 默认值初始化，不复制另一档案配置。首个账号不固定 ID，连接必填项和业务设置均从 UI 新建；验证码 AI 初始关闭。
-  - 检查记录：`python -m unittest discover -s tests -v` 使用 SQLite 内存库创建两份不同 QQ 的新档案，验证账号默认值、绑定 QQ 和验证码 AI 初始关闭。服务层通过；建档 UI 尚未实现，任务保持待处理。
+- [x] **A5 新档案初始化**：创建档案时按新 schema 默认值初始化，不复制另一档案配置。首个账号不固定 ID，连接必填项和业务设置均从 UI 新建；验证码 AI 初始关闭。
+  - 检查记录：`python -m unittest discover -s tests -v` 使用 SQLite 内存库创建两份不同 QQ 的新档案，验证账号默认值、绑定 QQ 和验证码 AI 初始关闭。阶段 D 补验收通过。使用 FastAPI 构建页面和 Vite Mock 各创建两份档案并检查独立 ID、只读 QQ 和必填连接字段。第一份档案修改 debug 后，第二份仍保持默认值、配置版本为 1、验证码 AI 为关闭。
 - [x] **A6 空库安装与恢复演练**：用隔离空库完成建库、`migrate`、`check-db`、`bootstrap` 和恢复演练。验证误指向旧项目样本库时拒绝写入。用服务层或测试夹具验证建档；浏览器首次使用流程在 E1 核验。
   - 检查记录：隔离 MySQL 5.7.44 schema 完成 migrate、check-db、bootstrap、双账号服务建档及密文检查；使用 mysqldump 恢复到独立空库，核对产品标记、3 个用户和 2 个 bot；无标记旧 schema 写入拒绝。三个临时 schema 已清理。未接入 OneBot。
 - [x] **A7 档案配置与名单服务**：实现账号级读写、版本冲突检查、凭据加密和名单事务。用两套测试档案验证设置、名单排序、版本及密文写入互相独立。
@@ -393,17 +381,24 @@ Pinia runtime store 以 `accountId` 参数执行 refresh、submit 和 waitFor。
 
 依赖阶段 C 的 C1–C9。服务端权限是最终控制，前端仅负责呈现正确入口和状态。
 
-- [ ] **D1 登录与首次使用**：实现 admin 与 owner 两种登录后流程，Owner 进入自己的 bot，admin 进入管理面板。检查不存在公开注册、owner 创建要求挂机 QQ、首次登录修改密码。
-- [ ] **D2 用户注册与 Bot 管理 UI**：Admin 可创建 admin 用户，或在一个表单中创建 owner 及挂机 QQ bot，并管理全部用户和 bot。Owner 个人页面将 QQ 只读展示；管理页面无修改 QQ 或角色转换入口，服务端也拒绝改号或改绑。
-- [ ] **D3 账号路由与选择器**：把 account ID 放入 Vue 路由并接入各档案页面。更新新项目的 `app/web/routes_spa.py`、API 请求方法与操作结果轮询。检查真实构建从服务端直接访问子路由可用，PATCH/DELETE 发送 CSRF，切换档案或退出时旧响应不覆盖页面。
-- [ ] **D4 账号运行面板**：展示每档案连接、QQ、目标群、错误、验证码状态、每日面板、八项功能状态/冷却、坊市/双修/传功开关、药材和秘域进行状态、近期事件及操作状态；提供经授权的启停、每日/晚间流程、探索、药材和所有单项功能按钮。检查同页面不同档案状态互不覆盖。
-- [ ] **D5 Bot 内容管理**：Owner 可编辑自己 bot 的所有可变配置、连接地址与 token、任务、调度、名单和通知；admin 可以对所有 bot 执行同样操作。登录 QQ 始终只读。
-- [ ] **D6 AI provider 选择流程**：Admin 可配置/清除默认 provider；Owner 可为自己 bot 选择 default/custom、关闭 AI 或编辑自有 provider。检查缺少 provider、默认清空、endpoint 校验、修改 endpoint 重新填写 key 和脱敏提示。
-- [ ] **D7 前端权限与异常状态**：处理 owner 无效/禁用、bot 禁用、连接失败和配置版本冲突。检查 owner 不显示用户管理或系统设置入口，越权访问被拒绝。
-- [ ] **D8 日志与系统设置 UI**：管理员可查看全体 bot 汇总、按 QQ 筛选、进入单账号 bot 日志及查看系统日志；Owner 仅查看本人 bot 日志。Admin 修改 bot/system 日志路径、单文件轮转上限、保留份数/天数和 endpoint allowlist，并查看磁盘占用；Owner 可调本人 bot debug 且不影响其它 bot。日志目录、轮转和保留策略修改提示重启生效。
-- [ ] **D9 Mock 模式**：更新 `frontend/mock` 支持 admin 注册 owner+QQ bot、owner 修改自己 bot、日志权限和两类 provider。检查两角色关键流程及越权访问模拟结果。
+- [x] **D1 登录与首次使用**：实现 admin 与 owner 两种登录后流程，Owner 进入自己的 bot，admin 进入管理面板。检查不存在公开注册、owner 创建要求挂机 QQ、首次登录修改密码。
+- [x] **D2 用户注册与 Bot 管理 UI**：Admin 可创建 admin 用户，或在一个表单中创建 owner 及挂机 QQ bot，并管理全部用户和 bot。Owner 个人页面将 QQ 只读展示；管理页面无修改 QQ 或角色转换入口，服务端也拒绝改号或改绑。
+- [x] **D3 账号路由与选择器**：把 account ID 放入 Vue 路由并接入各档案页面。更新新项目的 `app/web/routes_spa.py`、API 请求方法与操作结果轮询。检查真实构建从服务端直接访问子路由可用，PATCH/DELETE 发送 CSRF，切换档案或退出时旧响应不覆盖页面。
+- [x] **D4 账号运行面板**：展示每档案连接、QQ、目标群、错误、验证码状态、每日面板、八项功能状态/冷却、坊市/双修/传功开关、药材和秘域进行状态、近期事件及操作状态；提供经授权的启停、每日/晚间流程、探索、药材和所有单项功能按钮。检查同页面不同档案状态互不覆盖。
+- [x] **D5 Bot 内容管理**：Owner 可编辑自己 bot 的所有可变配置、连接地址与 token、任务、调度、名单和通知；admin 可以对所有 bot 执行同样操作。登录 QQ 始终只读。
+- [x] **D6 AI provider 选择流程**：Admin 可配置/清除默认 provider；Owner 可为自己 bot 选择 default/custom、关闭 AI 或编辑自有 provider。检查缺少 provider、默认清空、endpoint 校验、修改 endpoint 重新填写 key 和脱敏提示。
+- [x] **D7 前端权限与异常状态**：处理 owner 无效/禁用、bot 禁用、连接失败和配置版本冲突。检查 owner 不显示用户管理或系统设置入口，越权访问被拒绝。
+- [x] **D8 日志与系统设置 UI**：管理员可查看全体 bot 汇总、按 QQ 筛选、进入单账号 bot 日志及查看系统日志；Owner 仅查看本人 bot 日志。Admin 修改 bot/system 日志路径、单文件轮转上限、保留份数/天数和 endpoint allowlist，并查看磁盘占用；Owner 可调本人 bot debug 且不影响其它 bot。日志目录、轮转和保留策略修改提示重启生效。
+- [x] **D9 Mock 模式**：更新 `frontend/mock` 支持 admin 注册 owner+QQ bot、owner 修改自己 bot、日志权限和两类 provider。检查两角色关键流程及越权访问模拟结果。
 
 阶段 D 完成条件为 D1–D9 全部 `[x]`，并通过管理员与 owner 的关键 UI 流程核验。
+
+阶段 D 离线验收记录
+
+- 无头 Chromium 分别访问 Vite Mock 和 FastAPI 的生产构建。验证创建管理员、为 Owner 建档、首次改密、QQ 只读、配置和名单写入、权限拒绝、停用用户撤销会话、系统日志策略保存与深链接直接访问。
+- 模拟药材操作回执延迟，在收到回执前从账号选择器切换档案，确认另一个档案不显示该操作。验证跨账号操作查询返回 404、全局日志可按 QQ 筛选、Owner 的系统日志访问被拒绝。
+- 使用合成 provider 配置通过 API 验证默认与自有来源、清空默认后的不可用状态、密钥脱敏和修改 endpoint 需重新输入密钥。运行时和日志隔离由本地 SQLite 与模拟 OneBot 回归覆盖。
+- 前端类型检查和生产构建通过。Python 回归共 57 项，56 项通过，MySQL 专项 1 项因本轮未配置测试凭据而跳过。真实 LLBot 链路按 E3 单独验收。
 
 ### 阶段 E：集成、部署与交付
 

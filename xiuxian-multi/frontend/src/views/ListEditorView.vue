@@ -6,10 +6,13 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { api, errorMessage } from '../api'
 import { useRuntime } from '../stores/runtime'
 
-const props = defineProps<{ kind: 'gift' | 'dual' | 'custom' }>()
+const props = defineProps<{ kind: 'gift' | 'dual' | 'custom'; accountId: string }>()
 const runtime = useRuntime()
+const accountPath = computed(() => `/api/accounts/${Number(props.accountId)}`)
 const listKey = computed(() => ({ gift: 'gift-whitelist', dual: 'dual-partners',
   custom: 'custom-commands' })[props.kind])
+const apiListKey = computed(() => ({ gift: 'gift_whitelist', dual: 'dual_partners',
+  custom: 'custom_commands' })[props.kind])
 const titles = { gift: '灵石赠送', dual: '双修名单', custom: '自定义指令' }
 const descriptions = {
   gift: '名单玩家向挂机号发送接收码后，机器人按此名单处理灵石赠送。',
@@ -48,21 +51,18 @@ async function load() {
   busy.value = true
   error.value = ''
   try {
-    const [listResult, configResult] = await Promise.all([
-      api<{ version: number; items: any[] }>('/api/config/lists/' + listKey.value),
-      api<{ version: number; values: Record<string, any> }>('/api/config/main'),
-    ])
-    version.value = listResult.version
-    mainVersion.value = configResult.version
-    mainValues.value = configResult.values
+    const configResult = await api<Record<string, any>>(`${accountPath.value}/config`)
+    const listResult = await api<any[]>(`${accountPath.value}/lists/${apiListKey.value}`)
+    version.value = Number(configResult.version ?? 0)
+    mainVersion.value = version.value
+    mainValues.value = configResult
     if (isGift.value) {
-      // 兼容历史脏数据：条目可能是字符串或 { qq } 对象，统一归一化为字符串
-      items.value = listResult.items.map((value: any) => ({
+      items.value = listResult.map((value: any) => ({
         qq: typeof value === 'object' && value !== null
           ? String((value as any).qq ?? '') : String(value ?? ''),
       }))
     } else {
-      items.value = listResult.items.map((value: any) => ({ ...value }))
+      items.value = listResult.map((value: any) => ({ ...value }))
     }
   } catch (cause) {
     error.value = errorMessage(cause)
@@ -155,9 +155,9 @@ async function saveList() {
   busy.value = true
   error.value = ''
   saved.value = ''
-  const clean = isGift.value ? items.value.map(item => item.qq) : items.value
+  const clean = items.value
   try {
-    await api('/api/config/lists/' + listKey.value, 'PUT', {
+    await api(`${accountPath.value}/lists/${apiListKey.value}`, 'PUT', {
       version: version.value, items: clean,
     })
     saved.value = '名单已保存'
@@ -174,7 +174,9 @@ async function saveMain(values: Record<string, unknown>) {
   busy.value = true
   error.value = ''
   try {
-    await api('/api/config/main', 'PUT', { version: mainVersion.value, values })
+    await api(`${accountPath.value}/config`, 'PUT', {
+      version: mainVersion.value, values,
+    })
     ElMessage.success('配置已保存')
     await load()
   } catch (cause) {
@@ -184,11 +186,14 @@ async function saveMain(values: Record<string, unknown>) {
   }
 }
 
-async function setRuntime(action: string) {
+async function setRuntime(enabled: boolean) {
   try {
-    await runtime.submit(action)
-    await runtime.refresh()
-    ElMessage.success(action.endsWith('on') ? '运行开关已开启' : '运行开关已关闭')
+    const result = await runtime.submit('dual_cultivation', false, enabled)
+    if (result.operation_id) {
+      const operation = await runtime.waitFor(result.operation_id)
+      if (operation.status !== 'success') throw new Error(operation.error ?? '双修开关未更新')
+    }
+    ElMessage.success(enabled ? '运行开关已开启' : '运行开关已关闭')
   } catch (cause) {
     error.value = errorMessage(cause)
   }
@@ -236,8 +241,8 @@ function setDualTime(value: string | null) {
             <span class="status-chip" :class="runtime.status?.runtime_switches.dual_cultivation ? 'is-calm' : 'is-warning'">
               <i></i>{{ runtime.status?.runtime_switches.dual_cultivation ? '已开启' : '已关闭' }}
             </span>
-            <el-button size="small" @click="setRuntime('dual-on')">开启</el-button>
-            <el-button size="small" @click="setRuntime('dual-off')">关闭</el-button>
+              <el-button size="small" :disabled="!runtime.status?.online" @click="setRuntime(true)">开启</el-button>
+              <el-button size="small" :disabled="!runtime.status?.online" @click="setRuntime(false)">关闭</el-button>
           </div>
         </div>
       </div>

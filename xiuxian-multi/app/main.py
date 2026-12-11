@@ -5,8 +5,7 @@ import logging
 import asyncio
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse
-from fastapi.staticfiles import StaticFiles
+from fastapi.responses import JSONResponse
 
 from .db.engine import (DatabaseProcessLock, check_database,
                         acquire_database_process_lock, create_db_engine,
@@ -19,6 +18,7 @@ from .services.runtime_control import RuntimeControlService
 from .settings import load_settings
 from sqlalchemy import select
 from .web.routes import envelope, router
+from .web.routes_spa import mount_spa
 
 
 @asynccontextmanager
@@ -153,16 +153,4 @@ def health():
     return JSONResponse({"ok": True, "product": "xiuxian-multi"})
 
 
-FRONTEND_DIST = __import__("pathlib").Path(__file__).resolve().parents[1] / "webui"
-if (FRONTEND_DIST / "assets").is_dir():
-    app.mount("/assets", StaticFiles(directory=FRONTEND_DIST / "assets"),
-              name="frontend-assets")
-
-
-@app.get("/{path:path}")
-def spa(path: str):
-    index = FRONTEND_DIST / "index.html"
-    if index.is_file():
-        return FileResponse(index)
-    return JSONResponse({"message": "前端尚未构建，请运行 npm run build"},
-                        status_code=503)
+mount_spa(app)

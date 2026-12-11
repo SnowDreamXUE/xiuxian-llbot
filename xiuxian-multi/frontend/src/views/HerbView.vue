@@ -15,11 +15,11 @@ async function start() {
     const accepted = await runtime.submit('herb')
     if (!accepted.operation_id) return
     const record = await runtime.waitFor(accepted.operation_id)
-    const result = record.result as { message?: string } | null
-    latest.value = result?.message ?? record.error ?? '上架任务结束'
+    latest.value = record.result ?? '上架任务结束'
     if (record.status === 'success') ElMessage.success(latest.value)
     else ElMessage.warning(latest.value)
   } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') return
     latest.value = errorMessage(error)
     ElMessage.error(latest.value)
   } finally {
@@ -37,7 +37,7 @@ async function start() {
       <div class="herb-copy"><h2>准备上架药材</h2><p>开始后可以在总览查看操作状态与最终结果。</p>
         <p v-if="runtime.status?.herb_listing_active" class="status-inline">药材上架正在执行</p></div>
       <el-button class="primary-button" type="primary" :loading="busy || runtime.status?.herb_listing_active"
-                 :disabled="!!runtime.status?.herb_listing_active" @click="start">开始上架</el-button>
+                 :disabled="!runtime.status?.online || !!runtime.status?.herb_listing_active" @click="start">开始上架</el-button>
     </section>
     <div class="notice">
       也可由管理员在目标群发送「/药材」启动。群聊和网页共用同一个上架任务，执行中重复触发会被拦截。

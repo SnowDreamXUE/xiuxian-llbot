@@ -2,7 +2,7 @@
 
 import json
 
-from sqlalchemy import delete, select
+from sqlalchemy import and_, delete, or_, select
 from sqlalchemy.orm import Session
 
 from ..models.orm import (
@@ -10,7 +10,7 @@ from ..models.orm import (
     BotAccountSettingValue, CaptchaProvider, SystemSetting, SystemSettingValue,
 )
 from ..secrets import SecretBox
-from .config_schema import (FIELD_DEFS, SECRET_FIELDS, ConfigError,
+from .config_schema import (FIELD_DEFS, FIELD_NAMES, SECRET_FIELDS, ConfigError,
                             validate_field, validate_full_config)
 
 
@@ -159,6 +159,8 @@ class ConfigService:
         if "self_qq" in submitted:
             raise ConfigError("登录 QQ 不可修改")
         auto_start = submitted.pop("auto_start", None)
+        if submitted.keys() - FIELD_NAMES:
+            raise ConfigError("包含不可修改的配置字段")
         clean = validate_full_config(submitted)
         merged = self.get_account_config(db, account_id, include_secrets=True)
         merged.update(clean)
@@ -217,7 +219,8 @@ class ConfigService:
 
     def replace_providers(self, db: Session, providers: list[dict],
                           actor: AppUser,
-                          account_id: int | None = None) -> None:
+                          account_id: int | None = None,
+                          expected_version: int | None = None) -> int:
         if not actor.is_active:
             raise PermissionError("用户已停用")
         if account_id is not None:
@@ -226,6 +229,10 @@ class ConfigService:
                 raise PermissionError("无权修改该账号的 Provider")
         elif actor.role != "admin":
             raise PermissionError("只有管理员可以修改系统默认 Provider")
+        setting = db.get(SystemSetting, 1, with_for_update=True) if account_id is None \
+            else db.get(BotAccountSetting, account_id, with_for_update=True)
+        if expected_version is not None and setting.version != expected_version:
+            raise VersionConflict(setting.version)
         scope = "system" if account_id is None else "account"
         old_rows = list(db.scalars(select(CaptchaProvider).where(
             CaptchaProvider.scope == scope,
@@ -252,17 +259,13 @@ class ConfigService:
                 account_id=account_id, scope=scope, sort_order=order,
                 name=name, base_url=url, model=model,
                 api_key_enc=self.secret_box.encrypt(key), enabled=enabled))
-        if account_id is None:
-            setting = db.get(SystemSetting, 1)
-            setting.version += 1
-        else:
-            setting = db.get(BotAccountSetting, account_id)
-            setting.version += 1
+        setting.version += 1
         db.add(AuditLog(actor_user_id=actor.id, account_id=account_id,
                         event="captcha_provider.replace",
                         detail=json.dumps({"scope": scope,
                                            "count": len(clean)})))
         db.flush()
+        return setting.version
 
     def provider_status(self, db: Session, actor: AppUser,
                         account_id: int | None = None) -> list[dict]:
@@ -315,11 +318,7 @@ class ConfigService:
         if not click_action or len(click_action) > 64:
             raise ConfigError("验证码按钮 action 不能为空")
         scope = "system" if provider_mode == "default" else "account"
-        provider_query = select(CaptchaProvider.id).where(
-            CaptchaProvider.scope == scope,
-            CaptchaProvider.account_id == (None if scope == "system" else account_id),
-            CaptchaProvider.enabled.is_(True)).limit(1)
-        has_provider = db.scalar(provider_query) is not None
+        has_provider = self.provider_availability(db, account_id)[f"{provider_mode}_available"]
         if enabled and not has_provider:
             label = "系统默认" if scope == "system" else "本账号自有"
             raise ConfigError(f"启用验证码 AI 前请配置至少一个可用的{label} Provider")
@@ -339,6 +338,15 @@ class ConfigService:
                                "provider_mode": provider_mode})))
         db.flush()
         return setting_version.version
+
+    def provider_availability(self, db: Session, account_id: int) -> dict:
+        scopes = set(db.scalars(select(CaptchaProvider.scope).where(
+            CaptchaProvider.enabled.is_(True), or_(
+                and_(CaptchaProvider.scope == "system", CaptchaProvider.account_id.is_(None)),
+                and_(CaptchaProvider.scope == "account", CaptchaProvider.account_id == account_id)
+            )).distinct()))
+        return {"default_available": "system" in scopes,
+                "custom_available": "account" in scopes}
 
     def _account(self, db: Session, account_id: int) -> BotAccount:
         account = db.get(BotAccount, account_id)

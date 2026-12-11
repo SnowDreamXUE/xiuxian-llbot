@@ -1,8 +1,9 @@
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
 import {
-  ElButton, ElDropdown, ElDropdownItem, ElDropdownMenu, ElInput,
-  ElInputNumber, ElOption, ElSelect, ElSwitch,
+  ElButton, ElDialog, ElDropdown, ElDropdownItem, ElDropdownMenu, ElForm,
+  ElFormItem, ElInput, ElInputNumber, ElOption, ElSelect, ElSwitch,
+  ElTable, ElTableColumn,
 } from 'element-plus'
 import 'element-plus/dist/index.css'
 import App from './App.vue'
@@ -11,8 +12,9 @@ import './styles.css'
 
 const app = createApp(App)
 for (const component of [
-  ElButton, ElDropdown, ElDropdownItem, ElDropdownMenu, ElInput,
-  ElInputNumber, ElOption, ElSelect, ElSwitch,
+  ElButton, ElDialog, ElDropdown, ElDropdownItem, ElDropdownMenu, ElForm,
+  ElFormItem, ElInput, ElInputNumber, ElOption, ElSelect, ElSwitch,
+  ElTable, ElTableColumn,
 ]) {
   app.component(component.name!, component)
 }

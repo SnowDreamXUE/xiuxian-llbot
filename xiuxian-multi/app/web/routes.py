@@ -4,25 +4,30 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import logging
 import secrets
 import asyncio
 from datetime import datetime, timedelta
+from pathlib import Path
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from starlette.concurrency import run_in_threadpool
 
 from ..auth.passwords import hash_password, verify_password
 from ..auth.service import AuthService
+from ..bot.features.base import FeatureResult
+from ..log_setup import BACKUP_COUNT, DEFAULT_LOG_ROOT, MAX_BYTES
 from ..models.orm import (
     AccountCaptchaSetting, AccountListItem, AppUser, AuditLog, BotAccount,
     BotAccountSetting, BotLog, CaptchaProvider, RuntimeEvent, SystemLog,
     SystemSetting, SystemSettingValue, WebSession,
 )
-from ..services.config_schema import ConfigError
+from ..services.config_schema import FIELD_DEFS, ConfigError
 from ..services.config_service import VersionConflict
-from .deps import account_access, current_user, csrf_protected, require_admin
+from .deps import _get_user, account_access, current_user, csrf_protected, require_admin
 
 
 router = APIRouter(prefix="/api")
@@ -94,10 +99,17 @@ def _set_session_cookies(response: Response, request: Request,
 
 @router.get("/auth/csrf")
 def issue_csrf(request: Request, response: Response):
-    token = secrets.token_urlsafe(32)
+    max_age = 86400
+    try:
+        token = _get_user(request, request.cookies.get(SESSION_COOKIE))["csrf_token"]
+    except HTTPException as error:
+        if error.status_code != 401:
+            raise
+        token = request.cookies.get(CSRF_COOKIE) or secrets.token_urlsafe(32)
+        max_age = 1800
     secure = request.app.state.settings.environment == "production"
     response.set_cookie(CSRF_COOKIE, token, httponly=False, secure=secure,
-                        samesite="lax", max_age=1800, path="/")
+                        samesite="lax", max_age=max_age, path="/")
     return envelope({"token": token})
 
 
@@ -195,10 +207,12 @@ async def create_user(request: Request, body: dict,
                                      actor=db.get(AppUser, admin["id"]))
             return {"user": _user_row(user), "account": None}
         if role == "owner":
-            initial = body.get("initial_config") or {}
+            initial = body.get("initial_config", {})
+            if not isinstance(initial, dict):
+                raise ConfigError("初始连接设置必须是对象")
             owner, account = auth.create_owner_with_account(
                 db, username=username, password=password,
-                login_qq=body.get("login_qq"), bot_name=body.get("bot_name"),
+                login_qq=body.get("login_qq"), bot_name=str(body.get("bot_name") or ""),
                 initial_config=initial, actor=db.get(AppUser, admin["id"]))
             _audit(db, admin["id"], "account.create", account.id,
                    {"owner_id": owner.id})
@@ -207,6 +221,8 @@ async def create_user(request: Request, body: dict,
 
     try:
         return envelope(await db_call(request, create), "用户已创建")
+    except IntegrityError as error:
+        raise HTTPException(status_code=422, detail="用户名已存在") from error
     except (ValueError, ConfigError) as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
 
@@ -246,6 +262,19 @@ async def list_accounts(request: Request, user=Depends(current_user)):
     return envelope(await db_call(request, query))
 
 
+@router.get("/accounts/{account_id}")
+async def account_summary(request: Request, account_id: int,
+                          _user=Depends(account_access)):
+    return envelope(await db_call(request, lambda db:
+        _account_row(db.get(BotAccount, account_id))))
+
+
+@router.patch("/accounts/{account_id}")
+async def patch_account(request: Request, account_id: int, body: dict,
+                        user=Depends(account_access)):
+    return await _update_account(request, account_id, body, user)
+
+
 @router.get("/accounts/{account_id}/config")
 async def get_account_config(request: Request, account_id: int,
                              _user=Depends(account_access)):
@@ -254,20 +283,40 @@ async def get_account_config(request: Request, account_id: int,
     return envelope(config)
 
 
+@router.get("/accounts/{account_id}/config/schema")
+async def get_account_config_schema(request: Request, account_id: int,
+                                    _user=Depends(account_access)):
+    config = await db_call(request, lambda db:
+        request.app.state.config.get_account_config(db, account_id))
+    fields = [dict(field) | {
+        "apply_mode": ("controlled-reconnect" if field["name"] in
+                       {"ws_url", "access_token", "group_id", "bot_qq"} else "hot-reload"),
+        "secret_status": config["secret_status"].get(field["name"]),
+    } for field in FIELD_DEFS]
+    fields.insert(0, {
+        "name": "self_qq", "label": "挂机 QQ", "type": "qq",
+        "default": config["self_qq"], "read_only": True,
+        "desc": "建档时绑定，创建后不可更改。",
+    })
+    return envelope({"fields": fields})
+
+
 @router.put("/accounts/{account_id}/config")
 async def save_account_config(request: Request, account_id: int, body: dict,
                               user=Depends(account_access)):
     values = body.get("values")
     if not isinstance(values, dict):
         raise HTTPException(status_code=422, detail="values 必须是对象")
+    if "auto_start" in values and user["role"] != "admin":
+        raise HTTPException(status_code=403, detail="只有管理员可修改自动启动")
     try:
-        version = await db_call(request, lambda db:
-            request.app.state.config.save_account_config(
-                db, account_id, values, int(body.get("version", 0)), user["id"]))
-        result = await db_call(request, lambda db:
-            request.app.state.config.get_account_config(db, account_id))
-        await _reload_account(request, account_id, user)
-        result["version"] = version
+        def save(db):
+            config = request.app.state.config
+            config.save_account_config(
+                db, account_id, values, int(body.get("version", 0)), user["id"])
+            return config.get_account_config(db, account_id)
+        result = await db_call(request, save)
+        result["application"] = await _reload_account(request, account_id, user)
         return envelope(result, "配置已保存")
     except VersionConflict as error:
         raise HTTPException(status_code=409, detail={
@@ -307,11 +356,13 @@ async def get_captcha_settings(request: Request, account_id: int,
                                user=Depends(account_access)):
     def query(db):
         row = db.get(AccountCaptchaSetting, account_id)
+        available = request.app.state.config.provider_availability(db, account_id)
         return {"enabled": row.enabled, "provider_mode": row.provider_mode,
                 "timeout_seconds": row.timeout_seconds,
                 "confidence_threshold": float(row.confidence_threshold),
                 "click_action": row.click_action,
-                "version": db.get(BotAccountSetting, account_id).version}
+                "version": db.get(BotAccountSetting, account_id).version,
+                **available}
     return envelope(await db_call(request, query))
 
 
@@ -346,25 +397,29 @@ async def replace_system_providers(request: Request, body: dict,
     providers = body.get("providers") or []
     _validate_provider_endpoints(request, providers)
     try:
-        await db_call(request, lambda db:
+        version = await db_call(request, lambda db:
             request.app.state.config.replace_providers(
-                db, providers, db.get(AppUser, admin["id"])))
+                db, providers, db.get(AppUser, admin["id"]),
+                expected_version=int(body["version"]) if "version" in body else None))
         results = await request.app.state.control.reload_provider_scope("system")
         rows = await db_call(request, lambda db:
             request.app.state.config.provider_status(
                 db, db.get(AppUser, admin["id"])))
-        return envelope({"providers": rows, "reload": results})
+        return envelope({"providers": rows, "reload": results, "version": version})
+    except VersionConflict as error:
+        raise HTTPException(status_code=409, detail={
+            "message": str(error), "current_version": error.current_version}) from error
     except (ValueError, ConfigError) as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
 
 
 @router.delete("/captcha/providers")
 async def clear_system_providers(request: Request, admin=Depends(require_admin)):
-    await db_call(request, lambda db:
+    version = await db_call(request, lambda db:
         request.app.state.config.replace_providers(
             db, [], db.get(AppUser, admin["id"])))
     results = await request.app.state.control.reload_provider_scope("system")
-    return envelope({"providers": [], "reload": results})
+    return envelope({"providers": [], "reload": results, "version": version})
 
 
 @router.get("/accounts/{account_id}/providers")
@@ -382,15 +437,21 @@ async def replace_account_providers(request: Request, account_id: int,
     providers = body.get("providers") or []
     _validate_provider_endpoints(request, providers)
     try:
-        await db_call(request, lambda db:
-            request.app.state.config.replace_providers(
-                db, providers, db.get(AppUser, user["id"]), account_id))
+        def replace(db):
+            config = request.app.state.config
+            actor = db.get(AppUser, user["id"])
+            version = config.replace_providers(
+                db, providers, actor, account_id,
+                expected_version=int(body["version"]) if "version" in body else None)
+            return {"version": version, "providers": config.provider_status(db, actor, account_id),
+                    **config.provider_availability(db, account_id)}
+        payload = await db_call(request, replace)
         result = await request.app.state.control.reload_provider_scope(
             "account", account_id)
-        rows = await db_call(request, lambda db:
-            request.app.state.config.provider_status(
-                db, db.get(AppUser, user["id"]), account_id))
-        return envelope({"providers": rows, "reload": result})
+        return envelope({**payload, "reload": result})
+    except VersionConflict as error:
+        raise HTTPException(status_code=409, detail={
+            "message": str(error), "current_version": error.current_version}) from error
     except (ValueError, ConfigError) as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
 
@@ -419,9 +480,14 @@ def _validate_provider_endpoints(request: Request, providers: list[dict]) -> Non
 
 
 async def _reload_account(request: Request, account_id: int, user: dict):
-    if request.app.state.control.get_runtime(account_id):
-        await request.app.state.control.reload_account_serialized(
-            account_id, actor_id=user["id"])
+    control = request.app.state.control
+    if not control.get_runtime(account_id):
+        return {"applied": False, "reason": "挂机号下次启动时生效"}
+    try:
+        return await control.reload_account_serialized(account_id, actor_id=user["id"])
+    except Exception:
+        logging.getLogger("xiuxian_multi.system").exception("账号 %s 配置应用失败", account_id)
+        return {"applied": False, "error": "运行时重载失败，请从总览重试"}
 
 
 @router.get("/accounts/{account_id}/status")
@@ -441,6 +507,40 @@ async def account_events(request: Request, account_id: int,
     } for event in db.scalars(select(RuntimeEvent).where(
         RuntimeEvent.account_id == account_id).order_by(
             RuntimeEvent.id.desc()).limit(limit))])
+    return envelope(rows)
+
+
+def _operation_record(operation_id: str, task: asyncio.Task) -> dict:
+    if not task.done():
+        state, result = "running", None
+    elif task.cancelled():
+        state, result = "cancelled", None
+    elif task.exception():
+        state, result = "failed", str(task.exception())
+    else:
+        outcome = task.result()
+        state, result = "success", outcome if isinstance(outcome, str) else None
+        if isinstance(outcome, FeatureResult):
+            state = {"confirmed": "success", "failed": "failed",
+                     "skipped": "skipped", "pending": "pending"}.get(outcome.status, "success")
+            result = outcome.message or None
+    return {"operation_id": operation_id, "state": state, "result": result,
+            "task": getattr(task, "_multi_account_action", "operation")}
+
+
+@router.get("/accounts/{account_id}/operations")
+async def list_account_operations(request: Request, account_id: int,
+                                  limit: int = 50,
+                                  _user=Depends(account_access)):
+    limit = min(max(limit, 1), 200)
+    rows = []
+    operations = request.app.state.operations
+    for operation_id in reversed(operations):
+        owner_id, task = operations[operation_id]
+        if owner_id == account_id:
+            rows.append(_operation_record(operation_id, task))
+            if len(rows) == limit:
+                break
     return envelope(rows)
 
 
@@ -467,8 +567,18 @@ async def account_operation(request: Request, account_id: int, body: dict,
         if runtime is None:
             raise HTTPException(status_code=409, detail="账号尚未运行")
         task = _start_operation(runtime, action, body)
+        task._multi_account_action = (
+            f"feature:{body.get('feature')}" if action == "feature" else action)
         operation_id = secrets.token_urlsafe(18)
-        request.app.state.operations[operation_id] = (account_id, task)
+        operations = request.app.state.operations
+        if len(operations) >= 2000:
+            oldest_finished = next((key for key, (_, other_task) in operations.items()
+                                    if other_task.done()), None)
+            if oldest_finished is not None:
+                _, finished = operations.pop(oldest_finished)
+                if not finished.cancelled():
+                    finished.exception()
+        operations[operation_id] = (account_id, task)
         await _record_account_action(request, user, account_id, action)
         return envelope({"operation_id": operation_id, "state": "running"})
     except HTTPException:
@@ -514,21 +624,7 @@ async def operation_status(request: Request, account_id: int,
     operation = request.app.state.operations.get(operation_id)
     if operation is None or operation[0] != account_id:
         raise HTTPException(status_code=404, detail="操作不存在")
-    task = operation[1]
-    if not task.done():
-        state = "running"
-        result = None
-    elif task.cancelled():
-        state = "cancelled"
-        result = None
-    elif task.exception():
-        state = "failed"
-        result = str(task.exception())
-    else:
-        state = "success"
-        result = None
-    return envelope({"operation_id": operation_id, "state": state,
-                     "result": result})
+    return envelope(_operation_record(operation_id, operation[1]))
 
 
 @router.post("/accounts/{account_id}/operations/{operation_id}/cancel")
@@ -546,14 +642,12 @@ async def cancel_operation(request: Request, account_id: int,
 
 @router.get("/accounts/{account_id}/logs")
 async def account_logs(request: Request, account_id: int, limit: int = 100,
-                       qq: str | None = None, user=Depends(account_access)):
+                       qq: str | None = None, _user=Depends(account_access)):
     limit = min(max(limit, 1), 500)
     def query(db):
         statement = select(BotLog).where(BotLog.account_id == account_id)
         if qq:
             statement = statement.where(BotLog.qq == qq)
-        if user["role"] != "admin":
-            statement = statement.where(BotLog.account_id == account_id)
         rows = db.scalars(statement.order_by(BotLog.id.desc()).limit(limit))
         return [{"id": row.id, "qq": row.qq, "level": row.level,
                  "message": row.message,
@@ -606,14 +700,20 @@ async def audit_logs(request: Request, limit: int = 200,
 async def system_settings(request: Request, admin=Depends(require_admin)):
     def query(db):
         row = db.get(SystemSetting, 1)
-        values = {}
+        values = {"bot_log_path": str(DEFAULT_LOG_ROOT),
+                  "log_max_bytes": MAX_BYTES, "log_backup_count": BACKUP_COUNT,
+                  "log_retention_days": 30, "log_max_total_bytes": 1024 ** 3,
+                  "provider_endpoint_allowlist": []}
         for setting in db.scalars(select(SystemSettingValue)):
             value = setting.field_value
             if value is not None and setting.field_name in NUMERIC_SYSTEM_FIELDS:
                 value = int(value)
             elif value and setting.field_name == "provider_endpoint_allowlist":
                 value = json.loads(value)
-            values[setting.field_name] = value
+            if setting.field_name in SAFE_SYSTEM_FIELDS and value is not None:
+                values[setting.field_name] = value
+        if "system_log_path" not in values:
+            values["system_log_path"] = str(Path(values["bot_log_path"]) / "system")
         return {"version": row.version, "values": values}
     return envelope(await db_call(request, query))
 
@@ -621,8 +721,8 @@ async def system_settings(request: Request, admin=Depends(require_admin)):
 @router.put("/admin/system-settings")
 async def save_system_settings(request: Request, body: dict,
                                admin=Depends(require_admin)):
-    values = body.get("values") or {}
-    if set(values) - SAFE_SYSTEM_FIELDS:
+    values = body.get("values")
+    if not isinstance(values, dict) or values.keys() - SAFE_SYSTEM_FIELDS:
         raise HTTPException(status_code=422, detail="包含不支持的系统设置")
     try:
         def update(db):
@@ -749,26 +849,44 @@ async def revoke_sessions(request: Request, user_id: int,
 @router.post("/admin/accounts/{account_id}/active")
 async def set_account_active(request: Request, account_id: int, body: dict,
                              admin=Depends(require_admin)):
-    enabled = _required_bool(body.get("enabled"), "enabled")
+    _required_bool(body.get("enabled"), "enabled")
+    return await _update_account(request, account_id, body, admin)
+
+
+async def _update_account(request: Request, account_id: int, body: dict, user: dict):
+    if not body or body.keys() - {"name", "enabled", "auto_start"}:
+        raise HTTPException(status_code=422, detail="只可修改名称、启用状态和自动启动")
+    if user["role"] != "admin" and body.keys() - {"name"}:
+        raise HTTPException(status_code=403, detail="只有管理员可修改启用状态和自动启动")
+    changes = dict(body)
+    if "name" in changes:
+        name = changes["name"]
+        if not isinstance(name, str) or not name.strip() or len(name.strip()) > 100 or "\n" in name or "\r" in name:
+            raise HTTPException(status_code=422, detail="档案名称需为 1 到 100 个字符")
+        changes["name"] = name.strip()
+    for field in changes.keys() & {"enabled", "auto_start"}:
+        _required_bool(changes[field], field)
+
     def update(db):
         account = db.get(BotAccount, account_id)
         if account is None or account.deleted_at is not None:
             raise ValueError("档案不存在")
-        account.enabled = enabled
-        if "auto_start" in body:
-            account.auto_start = _required_bool(body["auto_start"], "auto_start")
-        _audit(db, admin["id"], "account.set_active", account_id,
-               {"enabled": enabled, "auto_start": account.auto_start})
+        for field, value in changes.items():
+            setattr(account, field, value)
+        _audit(db, user["id"], "account.update", account_id, changes)
         return _account_row(account)
     try:
         result = await request.app.state.control.change_account(
-            account_id, stop=not enabled,
+            account_id, stop=changes.get("enabled") is False,
             change=lambda: db_call(request, update))
         return envelope(result)
     except ValueError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
+    except RuntimeError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
 
 
+@router.delete("/accounts/{account_id}")
 @router.delete("/admin/accounts/{account_id}")
 async def delete_account(request: Request, account_id: int,
                          admin=Depends(require_admin)):
@@ -794,10 +912,12 @@ async def delete_account(request: Request, account_id: int,
         return envelope(result)
     except ValueError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
+    except RuntimeError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
 
 
 @router.get("/admin/log-storage")
 async def log_storage(request: Request, _admin=Depends(require_admin)):
     from starlette.concurrency import run_in_threadpool
-    status = await run_in_threadpool(request.app.state.logs.storage_status)
+    status = await run_in_threadpool(request.app.state.logs.storage_report)
     return envelope(status)

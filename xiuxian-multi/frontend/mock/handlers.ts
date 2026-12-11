@@ -1,685 +1,428 @@
-// Mock 路由表：按 方法 + 路径 匹配，handler 返回 {status, body, cookies?}。
-// 响应结构对齐后端 Envelope：{code: 0, message, data}；错误同样使用信封结构。
+import { randomUUID } from 'node:crypto'
+import { SCHEMA_FIELDS, FEATURE_KEYS } from './data'
 
-import {
-  ASYNC_ACTIONS, ASYNC_DONE_MESSAGES, EXPLORE_FAIL_MESSAGE,
-  FEATURE_DONE_MESSAGES, FEATURE_KEYS, IMMEDIATE_ACTIONS, LIST_KEYS,
-  SCHEMA_FIELDS, SCHEMA_FIELD_NAMES,
-} from './data'
-import {
-  addAudit, addEvent, maybePulseLiveEvent, nowIso, state,
-  type OperationRecord,
-} from './state'
+type Body = Record<string, unknown>
+type Role = 'admin' | 'owner'
+interface User {
+  id: number
+  username: string
+  role: Role
+  password: string
+  is_active: boolean
+  must_change_password: boolean
+  created_at: string
+}
+interface Provider {
+  name: string
+  base_url: string
+  model: string
+  enabled: boolean
+  api_key_configured: true
+  api_key: null
+}
+interface Operation { operation_id: string; task: string; state: string; result: string | null }
+
+const now = () => new Date().toISOString()
+const fields = SCHEMA_FIELDS
+const listNames = ['gift_whitelist', 'dual_partners', 'custom_commands']
+let nextUser = 0
+let nextAccount = 20
+let nextRecord = 0
+
+function makeUser(username: string, role: Role, password = 'mockpass123', active = true, temporary = false): User {
+  return { id: ++nextUser, username, role, password, is_active: active,
+    must_change_password: temporary, created_at: now() }
+}
+
+function makeAccount(user: User, name: string, login_qq: string, initial: Body, online = false) {
+  const identity = { id: ++nextAccount, owner_user_id: user.id, name, login_qq, enabled: true,
+    auto_start: false, deleted_at: null as string | null }
+  const config = { ...Object.fromEntries(fields.map(field => [field.name, field.default])), ...initial,
+    self_qq: Number(login_qq), access_token: null }
+  return {
+    identity, config: config as Body, accessConfigured: Boolean(initial.access_token),
+    version: 1, online, connectionError: '', captcha: {
+      enabled: false, provider_mode: 'custom', timeout_seconds: 60,
+      confidence_threshold: 0.8, click_action: 'click_inline_keyboard_button',
+    },
+    switches: { market_monitor: true, dual_cultivation: false, beichuangong: true } as Record<string, boolean>,
+    lists: Object.fromEntries(listNames.map(name => [name, []])) as Record<string, unknown[]>,
+    providers: [] as Provider[], operations: [] as Operation[],
+    events: [] as Array<{ id: number; kind: string; summary: string; created_at: string }>,
+    featuresDone: new Set<string>(),
+  }
+}
+
+type Account = ReturnType<typeof makeAccount>
+const users = [
+  makeUser('admin', 'admin'), makeUser('owner', 'owner'), makeUser('second-owner', 'owner'),
+  makeUser('disabled-owner', 'owner', 'mockpass123', false),
+]
+const accounts = [
+  makeAccount(users[1], '青崖挂机号', '10001', { ws_url: 'ws://bot-a.invalid:6700', group_id: 20001 }, true),
+  makeAccount(users[2], '云鹤挂机号', '10002', { ws_url: 'ws://bot-b.invalid:6700', group_id: 20002 }),
+  makeAccount(users[3], '停用示例', '10003', { ws_url: 'ws://bot-c.invalid:6700', group_id: 20003 }),
+]
+accounts[0].featuresDone.add('checkin')
+accounts[0].lists.dual_partners.push({ dao_id: '云中鹤', count: 1 })
+const userPublic = ({ password: _password, ...publicUser }: User) => publicUser
+const sessions = new Map<string, { user: User; csrf: string }>()
+const system = {
+  version: 1,
+  values: { bot_log_path: 'logs/xiuxian-multi', system_log_path: 'logs/xiuxian-multi/system',
+    log_max_bytes: 10 * 1024 ** 2, log_backup_count: 5, log_retention_days: 30,
+    log_max_total_bytes: 1024 ** 3, provider_endpoint_allowlist: ['api.example.com'] },
+  providers: [] as Provider[],
+}
+const audit: Body[] = []
+const systemLogs = [{ id: ++nextRecord, level: 'INFO', message: 'Mock Web 服务已启动', created_at: now() }]
+const botLogs: Array<{ id: number; account_id: number; qq: string; level: string; message: string; created_at: string }> = []
+
+function addEvent(account: Account, kind: string, message: string) {
+  const { id, login_qq } = account.identity
+  account.events.unshift({ id: ++nextRecord, kind, summary: message, created_at: now() })
+  botLogs.unshift({ id: ++nextRecord, account_id: id, qq: login_qq, level: 'INFO', message, created_at: now() })
+}
+addEvent(accounts[0], 'connection', '青崖挂机号已连接')
+addEvent(accounts[1], 'connection', '云鹤挂机号已停止')
+
+const sessionCookie = 'xiuxian_multi_session'
+const csrfCookie = 'xiuxian_multi_csrf_preauth'
 
 export class MockHttpError extends Error {
-  constructor(public status: number, message: string) {
-    super(message)
+  constructor(public status: number, message: string) { super(message) }
+}
+
+function fail(status: number, message: string): never {
+  throw new MockHttpError(status, message)
+}
+
+export interface MockResult { status: number; body: unknown; cookies?: string[] }
+
+function ok(data: unknown, cookies?: string[]): MockResult {
+  return { status: 200, body: { code: 0, message: 'ok', data }, cookies }
+}
+
+function cookie(name: string, value: string, httpOnly = false) {
+  return name + '=' + value + '; Path=/; SameSite=Lax' + (httpOnly ? '; HttpOnly' : '')
+    + (value ? '' : '; Max-Age=0')
+}
+
+function revoke(user: User, except?: string) {
+  for (const [id, session] of sessions) {
+    if (session.user === user && id !== except) sessions.delete(id)
   }
 }
 
-export interface MockResult {
-  status: number
-  body: unknown
-  cookies?: string[]
+function availability(account: Account) {
+  return { default_available: system.providers.some(row => row.enabled),
+    custom_available: account.providers.some(row => row.enabled) }
 }
 
-type Handler = (ctx: {
-  params: Record<string, string>
-  query: URLSearchParams
-  body: Record<string, unknown>
-}) => MockResult | Promise<MockResult>
-
-interface MockRoute {
-  method: string
-  pattern: RegExp
-  handler: Handler
+function readConfig(account: Account) {
+  return { ...account.config, auto_start: account.identity.auto_start, version: account.version,
+    captcha_ai_enabled: account.captcha.enabled, captcha_provider_mode: account.captcha.provider_mode,
+    secret_status: { access_token: { configured: account.accessConfigured } } }
 }
 
-function ok(data: unknown, message = 'ok', status = 200): MockResult {
-  return { status, body: { code: 0, message, data } }
+function checkVersion(body: Body, version: number) {
+  if (body.version !== version) fail(409, '配置已被其他请求修改，请刷新后重试')
 }
 
-function fail(status: number, message: string, data: unknown = null): MockResult {
-  return { status, body: { code: status, message, data } }
+function replaceProviders(body: Body, original: Provider[]): Provider[] {
+  if (!Array.isArray(body.providers)) fail(422, 'providers 必须是对象列表')
+  return body.providers.map(row => {
+    const name = String(row.name ?? '').trim()
+    const base_url = String(row.base_url ?? '').trim()
+    const model = String(row.model ?? '').trim()
+    let url: URL
+    try { url = new URL(base_url) } catch { return fail(422, '请输入合法 HTTPS 服务地址') }
+    if (url.protocol !== 'https:' || url.username || url.password
+        || !system.values.provider_endpoint_allowlist.includes(url.hostname)) {
+      fail(422, 'Provider endpoint 必须为 allowlist 内的 HTTPS 地址')
+    }
+    if (!name || !model || (!row.api_key && !original.some(
+      provider => provider.name === name && provider.base_url === base_url))) {
+      fail(422, '请填写名称、模型和 API 密钥')
+    }
+    return { name, base_url, model, enabled: row.enabled !== false,
+      api_key_configured: true, api_key: null }
+  })
 }
 
-function requireSession(): string {
-  if (!state.session.active) throw new MockHttpError(401, '未登录')
-  return state.session.username || 'admin'
-}
-
-function requireAdmin(): string {
-  const username = requireSession()
-  const user = state.users.find(item => item.username === username)
-  if (user?.role !== 'admin') throw new MockHttpError(403, '需要管理员权限')
-  return username
-}
-
-function readString(source: Record<string, unknown>, key: string): string {
-  const value = source[key]
-  return typeof value === 'string' ? value : value == null ? '' : String(value)
-}
-
-function validateMainValue(name: string, value: unknown): string | null {
-  const field = SCHEMA_FIELDS.find(item => item.name === name)
-  if (!field) return '未知配置字段：' + name
-  if (value == null || value === '') {
-    return field.required || ['int', 'float', 'time', 'bool'].includes(field.type) ? field.label + '不能为空' : null
+function status(account: Account) {
+  const active = (task: string) => account.operations.some(row => row.task === task && row.state === 'running')
+  const features = Object.fromEntries(FEATURE_KEYS.map(key => {
+    const cooldown = key === 'bounty' && !account.featuresDone.has(key)
+    return [key, { enabled: account.config['task_' + key + '_enabled'],
+      state: active('feature:' + key) ? 'in_progress' : account.featuresDone.has(key) ? 'done'
+        : cooldown ? 'cooldown' : 'ready',
+      remaining: cooldown ? 120 : null,
+      cooldown_until: cooldown ? new Date(Date.now() + 120_000).toISOString() : null,
+    }]
+  }))
+  const flags = availability(account)
+  return { account_id: account.identity.id, name: account.identity.name,
+    self_qq: account.identity.login_qq, enabled: account.identity.enabled, online: account.online,
+    state: account.online ? 'online' : account.connectionError ? 'error' : 'stopped',
+    connection_error: account.connectionError, transport_connected: account.online,
+    ws_url: account.config.ws_url, group_id: account.config.group_id, runtime_switches: account.switches,
+    captcha_pending: false, captcha_ai_enabled: account.captcha.enabled,
+    captcha_provider_available: account.captcha.provider_mode === 'default' ? flags.default_available : flags.custom_available,
+    secret_realm_active: active('explore') || active('feature:realm'), herb_listing_active: active('herb'),
+    daily_panel: account.online ? { state: 'fresh', business_date: new Date().toLocaleDateString('sv-SE', {
+      timeZone: 'Asia/Shanghai' }), features } : { state: 'unavailable' },
+    recent_errors: account.connectionError ? [{ time: now(), message: account.connectionError }] : [],
   }
-  if (field.type === 'bool' && typeof value !== 'boolean') return field.label + '必须是布尔值'
-  if (field.type === 'secret' && typeof value !== 'string') return field.label + '格式无效'
-  if (typeof value === 'string' && value.includes('\n')) return field.label + '不能包含换行'
-  if (typeof value === 'string' && field.required && !value.trim()) return field.label + '不能为空'
-  if (['int', 'float'].includes(field.type)) {
-    const number = typeof value === 'string' && value.trim() ? Number(value) : value
-    if (typeof number !== 'number' || !Number.isFinite(number)
-      || (field.type === 'int' && !Number.isInteger(number))) return field.label + '格式无效'
-    if ((field.min != null && number < field.min) || (field.max != null && number > field.max)) {
-      return field.label + '超出允许范围'
+}
+
+function stop(account: Account) {
+  account.online = false
+  account.connectionError = ''
+  for (const operation of account.operations) {
+    if (operation.state === 'running') operation.state = 'cancelled'
+  }
+}
+
+function runOperation(account: Account, body: Body) {
+  const action = String(body.action)
+  if (action === 'stop') {
+    stop(account)
+    addEvent(account, 'connection', account.identity.name + '已停止')
+    return ok({ stopped: true })
+  }
+  if (action === 'reload') return ok({ applied: account.online })
+  if (action === 'start') {
+    if (!account.identity.enabled || account.online) fail(409, '档案已停用或已在运行')
+    if (String(account.config.ws_url).includes('offline.invalid')) {
+      account.connectionError = '模拟连接失败，正在重试'
+      return ok({ completed: false, message: account.connectionError })
+    }
+    account.online = true
+    account.connectionError = ''
+    addEvent(account, 'connection', account.identity.name + '已连接')
+    return ok({ completed: true })
+  }
+  if (!account.online) fail(409, '账号尚未运行')
+  const feature = String(body.feature)
+  const task = action === 'feature' ? 'feature:' + feature : action
+  const isSwitch = Object.hasOwn(account.switches, action)
+  if (!(isSwitch || ['daily', 'nightly', 'explore', 'herb'].includes(action)
+      || (action === 'feature' && FEATURE_KEYS.includes(feature)))) fail(422, '未知操作')
+  if (isSwitch && typeof body.enabled !== 'boolean') fail(422, 'enabled 必须是布尔值')
+  if (account.operations.some(row => row.task === task && row.state === 'running')) fail(409, '已有操作进行中')
+  const operation = { operation_id: randomUUID(), state: 'running', task, result: null }
+  account.operations.unshift(operation)
+  setTimeout(() => {
+    if (operation.state !== 'running') return
+    if (action === 'feature') account.featuresDone.add(feature)
+    if (action === 'daily') for (const key of FEATURE_KEYS) account.featuresDone.add(key)
+    if (isSwitch) account.switches[action] = Boolean(body.enabled)
+    operation.state = 'success'
+    addEvent(account, 'operation', '完成操作 ' + task)
+  }, action === 'herb' ? 3000 : 900)
+  return ok({ operation_id: operation.operation_id, state: operation.state })
+}
+
+type Request = { method: string; url: URL; body: Body; cookies: Record<string, string>; csrf?: string }
+
+export function handleMock({ method, url, body, cookies, csrf }: Request): MockResult {
+  const path = url.pathname.slice('/api'.length)
+  const sid = cookies[sessionCookie]
+  const session = sessions.get(sid)
+  const user = session?.user
+  if (path === '/auth/csrf' && method === 'GET') {
+    const token = session?.csrf || cookies[csrfCookie] || randomUUID()
+    return ok({ token }, [cookie(csrfCookie, token)])
+  }
+  if (path === '/auth/login' && method === 'POST') {
+    if (!csrf || csrf !== cookies[csrfCookie]) fail(403, 'CSRF 校验失败')
+    const target = users.find(row => row.username === String(body.username).trim())
+    if (!target?.is_active || target.password !== body.password) fail(401, '用户名或密码错误')
+    const id = randomUUID()
+    const token = randomUUID()
+    sessions.set(id, { user: target, csrf: token })
+    return ok({ user: userPublic(target) }, [cookie(sessionCookie, id, true), cookie(csrfCookie, token)])
+  }
+  if (!user?.is_active || !session) fail(401, '请先登录')
+  if (user.must_change_password && !['/auth/me', '/auth/logout', '/auth/password'].includes(path)) {
+    fail(403, '请先修改临时密码')
+  }
+  if (method !== 'GET' && (!csrf || csrf !== cookies[csrfCookie] || csrf !== session.csrf)) {
+    fail(403, 'CSRF 校验失败')
+  }
+  if (path === '/auth/me' && method === 'GET') return ok(userPublic(user))
+  if (path === '/auth/logout' && method === 'POST') {
+    sessions.delete(sid)
+    return ok({}, [cookie(sessionCookie, '', true), cookie(csrfCookie, '')])
+  }
+  const password = String(body.password ?? '')
+  if (path === '/auth/password' && method === 'POST') {
+    if (password.length < 8) fail(422, '密码至少 8 位')
+    user.password = password
+    user.must_change_password = false
+    revoke(user, sid)
+    return ok({ changed: true })
+  }
+  const isAdmin = user.role === 'admin'
+  const visible = accounts.filter(account => !account.identity.deleted_at
+    && (isAdmin || account.identity.owner_user_id === user.id))
+  const limit = Math.max(1, Math.min(500, Number(url.searchParams.get('limit')) || 100))
+  const qq = url.searchParams.get('qq')
+  if (path === '/accounts' && method === 'GET') return ok(visible.map(item => item.identity))
+  const accountPath = /^\/accounts\/(\d+)(\/.*)?$/.exec(path)
+  if (accountPath) {
+    const account = visible.find(item => item.identity.id === Number(accountPath[1]))
+    if (!account) fail(404, '档案不存在')
+    const route = accountPath[2] ?? ''
+    if (!route && method === 'GET') return ok(account.identity)
+    if (!route && method === 'PATCH') {
+      if (Object.keys(body).some(key => !['name', 'enabled', 'auto_start'].includes(key))) fail(422, '字段不可修改')
+      if (!isAdmin && ('auto_start' in body || 'enabled' in body)) fail(403, '只有管理员可修改运行策略')
+      if ('name' in body) {
+        const name = String(body.name ?? '').trim()
+        if (!name || name.length > 100) fail(422, '无效档案名称')
+        account.identity.name = name
+      }
+      if (typeof body.enabled === 'boolean') account.identity.enabled = body.enabled
+      if (typeof body.auto_start === 'boolean') account.identity.auto_start = body.auto_start
+      if (!account.identity.enabled) stop(account)
+      return ok(account.identity)
+    }
+    if (!route && method === 'DELETE' && isAdmin) {
+      stop(account)
+      account.identity.deleted_at = now()
+      account.identity.enabled = false
+      const owner = users.find(row => row.id === account.identity.owner_user_id)!
+      owner.is_active = false
+      revoke(owner)
+      return ok({ deleted: true })
+    }
+    if (route === '/status' && method === 'GET') return ok(status(account))
+    if (route === '/events' && method === 'GET') return ok(account.events.slice(0, limit))
+    if (route === '/logs' && method === 'GET') return ok(botLogs.filter(row =>
+      row.account_id === account.identity.id && (!qq || row.qq === qq)).slice(0, limit))
+    if (route === '/operations' && method === 'GET') return ok(account.operations.slice(0, limit))
+    if (route === '/operations' && method === 'POST') return runOperation(account, body)
+    const operationPath = /^\/operations\/([^/]+)(\/cancel)?$/.exec(route)
+    if (operationPath) {
+      const operation = account.operations.find(row => row.operation_id === operationPath[1])
+      if (!operation) fail(404, '操作不存在')
+      if (method === 'GET' && !operationPath[2]) return ok(operation)
+      if (method === 'POST' && operationPath[2]) {
+        if (operation.state === 'running') operation.state = 'cancelled'
+        return ok({ operation_id: operation.operation_id, cancelled: operation.state === 'cancelled' })
+      }
+    }
+    if (route === '/config/schema' && method === 'GET') return ok({ fields: [
+      { name: 'self_qq', label: '挂机 QQ', type: 'qq', default: account.identity.login_qq, read_only: true },
+      ...fields.map(field => field.type === 'secret' ? { ...field,
+        secret_status: readConfig(account).secret_status.access_token } : field),
+    ] })
+    if (route === '/config' && method === 'GET') return ok(readConfig(account))
+    if (route === '/config' && method === 'PUT') {
+      checkVersion(body, account.version)
+      const values = body.values as Body
+      if (!values || Object.keys(values).some(key => !fields.some(field => field.name === key))) fail(422, '字段不可修改')
+      for (const [key, value] of Object.entries(values)) {
+        if (key === 'access_token') account.accessConfigured = Boolean(value)
+        else account.config[key] = value
+      }
+      account.version++
+      addEvent(account, 'config', '挂机配置已保存')
+      return ok(readConfig(account))
+    }
+    const listName = route.startsWith('/lists/') ? route.slice(7) : ''
+    if (listNames.includes(listName)) {
+      if (method === 'GET') return ok(account.lists[listName])
+      if (method === 'PUT') {
+        checkVersion(body, account.version)
+        if (!Array.isArray(body.items)) fail(422, '名单必须是数组')
+        account.lists[listName] = body.items
+        return ok({ version: ++account.version })
+      }
+    }
+    if (route === '/captcha' && method === 'GET') return ok({ ...account.captcha,
+      version: account.version, ...availability(account) })
+    if (route === '/captcha' && method === 'PUT') {
+      checkVersion(body, account.version)
+      const mode = body.provider_mode
+      if (mode !== 'default' && mode !== 'custom') fail(422, '未知服务来源')
+      if (body.enabled && !availability(account)[mode === 'default' ? 'default_available' : 'custom_available']) {
+        fail(422, '启用验证码 AI 前请配置至少一个可用 Provider')
+      }
+      account.captcha = { provider_mode: mode, enabled: Boolean(body.enabled),
+        timeout_seconds: Number(body.timeout_seconds), confidence_threshold: Number(body.confidence_threshold),
+        click_action: String(body.click_action) }
+      return ok({ version: ++account.version })
+    }
+    if (route === '/providers' && method === 'GET') return ok(account.providers)
+    if (route === '/providers' && method === 'PUT') {
+      checkVersion(body, account.version)
+      account.providers = replaceProviders(body, account.providers)
+      return ok({ version: ++account.version, providers: account.providers, reload: [], ...availability(account) })
     }
   }
-  if (field.choices && !field.choices.includes(String(value))) return field.label + '选项无效'
-  if (field.type.startsWith('qq') && !/^\d{1,16}$/.test(String(value))) return field.label + '格式无效'
-  if (field.type === 'time' && !/^([01]\d|2[0-3]):[0-5]\d$/.test(String(value))) return field.label + '格式无效'
-  if (field.name === 'ws_url' && !/^wss?:\/\//.test(String(value))) return 'WebSocket 地址必须以 ws:// 或 wss:// 开头'
-  return null
-}
-
-// ---------------------------------------------------------------------------
-// 认证
-// ---------------------------------------------------------------------------
-const authHandlers: MockRoute[] = [
-  {
-    method: 'GET', pattern: /^\/api\/auth\/csrf$/,
-    handler: () => {
-      if (state.session.active) {
-        return ok({ token: state.session.csrfToken, username: state.session.username })
-      }
-      return {
-        status: 200,
-        body: { code: 0, message: 'ok', data: { token: state.session.csrfToken } },
-        cookies: ['xiuxian_csrf_preauth=' + state.session.csrfToken + '; HttpOnly; SameSite=Lax; Max-Age=1800; Path=/'],
-      }
-    },
-  },
-  {
-    method: 'GET', pattern: /^\/api\/auth\/me$/,
-    handler: () => {
-      if (!state.session.active) return fail(401, '未登录')
-      return ok(sessionUser())
-    },
-  },
-  {
-    method: 'POST', pattern: /^\/api\/auth\/login$/,
-    handler: ({ body }) => {
-      const username = readString(body, 'username').trim()
-      const password = readString(body, 'password')
-      const user = state.users.find(item => item.username === username)
-      if (!user || !user.is_active || state.passwords[username] !== password) {
-        addAudit(username || 'unknown', 'login', null, 'failure', '账号或密码错误')
-        return fail(401, '用户名或密码错误')
-      }
-      state.session.active = true
-      state.session.username = username
-      user.last_login_at = nowIso()
-      addEvent('auth', '登录成功：' + username)
-      addAudit(username, 'login', null, 'success', '会话建立')
-      return { ...ok({ user: sessionUser() }), cookies: ['xiuxian_csrf_preauth=; Max-Age=0; Path=/'] }
-    },
-  },
-  {
-    method: 'POST', pattern: /^\/api\/auth\/logout$/,
-    handler: () => {
-      const actor = requireSession()
-      state.session.active = false
-      state.session.username = ''
-      addAudit(actor, 'logout', null, 'success', '会话撤销')
-      return ok({})
-    },
-  },
-  {
-    method: 'POST', pattern: /^\/api\/auth\/password$/,
-    handler: ({ body }) => {
-      const actor = requireSession()
-      const newPassword = readString(body, 'new_password')
-      if (newPassword.length < 8) return fail(422, '密码至少 8 位')
-      if (state.passwords[actor] !== readString(body, 'old_password')) return fail(422, '当前密码不正确')
-      if (newPassword !== readString(body, 'confirm_password')) {
-        return fail(422, '两次输入的新密码不一致')
-      }
-      const user = state.users.find(item => item.username === actor)
-      state.passwords[actor] = newPassword
-      if (user) user.must_change_password = false
-      addAudit(actor, 'password.change', actor, 'success', '密码已更新')
-      return ok({ must_change_password: false }, '密码已修改')
-    },
-  },
-]
-
-function sessionUser() {
-  const user = state.users.find(item => item.username === state.session.username)
-  return {
-    id: user?.id ?? 1,
-    username: user?.username ?? state.session.username ?? 'admin',
-    role: user?.role ?? 'admin',
-    must_change_password: user?.must_change_password ?? false,
-  }
-}
-
-// ---------------------------------------------------------------------------
-// 运行状态与操作
-// ---------------------------------------------------------------------------
-const operationsHandlers: MockRoute[] = [
-  {
-    method: 'GET', pattern: /^\/api\/status$/,
-    handler: () => {
-      requireSession()
-      maybePulseLiveEvent()
-      const businessDate = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' })
-      const bountyRemaining = Math.max(0, Math.ceil((state.bountyReadyAt - Date.now()) / 1000))
-      const online = state.online
-      const featureStates: Record<string, { state: string; evidence: string; remaining: number | null; cooldown_until: string | null }> = {
-        checkin: { state: 'done', evidence: '日常面板', remaining: null, cooldown_until: null },
-        pill: { state: 'done', evidence: '日常面板', remaining: null, cooldown_until: null },
-        sect: { state: 'done', evidence: '日常面板', remaining: null, cooldown_until: null },
-        bounty: { state: bountyRemaining ? 'cooldown' : 'ready', evidence: '日常面板', remaining: bountyRemaining,
-          cooldown_until: bountyRemaining ? new Date(state.bountyReadyAt).toISOString() : null },
-        realm: { state: 'ready', evidence: '日常面板', remaining: null, cooldown_until: null },
-        youlai: { state: 'ready', evidence: '日常面板', remaining: null, cooldown_until: null },
-        farm: { state: 'ready', evidence: '成熟推送', remaining: null, cooldown_until: null },
-        beichuangong: { state: 'not_applicable', evidence: '未配置师父', remaining: null, cooldown_until: null },
-      }
-      const features = Object.fromEntries(Object.entries(featureStates).map(([key, value]) => {
-        const active = state.operations.some(operation => operation.task === 'feature:' + key
-          && operation.status === 'running')
-        const details = active || state.completedFeatures.has(key)
-          ? { state: active ? 'in_progress' : 'done', evidence: '手动执行', remaining: null, cooldown_until: null }
-          : value
-        return [key, { ...details, enabled: !!state.configValues['task_' + key + '_enabled'] }]
-      }))
-      const dailyKeys = ['checkin', 'pill', 'sect', 'bounty', 'realm']
-      const done = (key: string) => ['done', 'not_applicable'].includes(features[key].state)
-      return ok({
-        online,
-        stopped: !online,
-        ws_url: state.configValues.ws_url,
-        group_id: state.configValues.group_id,
-        self_qq: state.configValues.self_qq,
-        self_name: '小小修仙·挂机号',
-        captcha_pending: false,
-        captcha: { started_at: null, expires_at: null, last_reason: null },
-        secret_realm_active: false,
-        herb_listing_active: state.herbListingActive,
-        runtime_switches: { ...state.switches },
-        daily_panel: online ? {
-          state: 'fresh',
-          sampled_at: nowIso(),
-          business_date: businessDate,
-          source: '日常面板',
-          character_state: '炼气期十层',
-          daily_complete: dailyKeys.every(done),
-          enabled_daily_complete: dailyKeys.every(key => !features[key].enabled || done(key)),
-          features,
-        } : { state: 'unavailable' },
-        recent_errors: [],
-        recent_events: state.events.map(event => ({ ...event })),
-        config_version: state.configVersion,
-        active_operation_ids: state.operations
-          .filter(item => item.status === 'queued' || item.status === 'running')
-          .map(item => item.operation_id),
-      })
-    },
-  },
-  {
-    method: 'GET', pattern: /^\/api\/operations$/,
-    handler: () => {
-      requireSession()
-      return ok({ items: state.operations.map(item => ({ ...item, result: item.result && { ...item.result } })) })
-    },
-  },
-  {
-    method: 'GET', pattern: /^\/api\/operations\/(?<id>[^/]+)$/,
-    handler: ({ params }) => {
-      requireSession()
-      const record = state.operations.find(item => item.operation_id === params.id)
-      if (!record) return fail(404, '操作记录不存在')
-      return ok({ ...record, result: record.result && { ...record.result } })
-    },
-  },
-  {
-    method: 'POST', pattern: /^\/api\/operations\/feature\/(?<key>[^/]+)$/,
-    handler: ({ params }) => {
-      const actor = requireAdmin()
-      const key = params.key
-      if (!FEATURE_KEYS.includes(key)) return fail(404, '功能不存在')
-      if (!state.online) return fail(409, '机器人未运行')
-      assertNotBusy('feature:' + key)
-      const record = createOperation('feature:' + key, actor)
-      setTimeout(() => beginRunning(record), 400)
-      setTimeout(() => finishFeature(record, actor, key), 2400 + jitter())
-      return accepted(record)
-    },
-  },
-  {
-    method: 'POST', pattern: /^\/api\/operations\/(?<action>[^/]+)$/,
-    handler: ({ params, body }) => {
-      const actor = requireAdmin()
-      const action = params.action
-      if (!ASYNC_ACTIONS.has(action) && !IMMEDIATE_ACTIONS.has(action)) {
-        return fail(404, '操作不存在')
-      }
-      if (action === 'reload-config') {
-        addAudit(actor, 'operation', action, 'success', '配置已重读')
-        return ok({ applied: true }, '配置已重读')
-      }
-      if (action === 'start-bot') {
-        if (state.online) return fail(409, '机器人已在运行')
-      } else if (action === 'stop-bot') {
-        if (!state.online) return fail(409, '机器人未运行')
-      } else if (!state.online) {
-        return fail(409, '机器人未运行')
-      }
-      if (IMMEDIATE_ACTIONS.has(action)) {
-        const switchKey = action === 'market-on' || action === 'market-off' ? 'market_monitor'
-          : action === 'dual-on' || action === 'dual-off' ? 'dual_cultivation' : 'beichuangong'
-        const enabled = action.endsWith('-on')
-        state.switches[switchKey] = enabled
-        addAudit(actor, 'operation', action, 'success', String(enabled))
-        return ok({ result: enabled }, '操作已完成')
-      }
-      assertNotBusy(action)
-      const record = createOperation(action, actor)
-      if (action === 'herb') state.herbListingActive = true
-      setTimeout(() => beginRunning(record), 400)
-      setTimeout(() => finishAction(record, actor, action), (action === 'herb' ? 4000 : 2400) + jitter())
-      return accepted(record)
-    },
-  },
-]
-
-function assertNotBusy(task: string): void {
-  const active = state.operations.some(
-    item => item.task === task && (item.status === 'queued' || item.status === 'running'))
-  if (active) throw new MockHttpError(409, '已有操作进行中')
-}
-
-function createOperation(task: string, actor: string): OperationRecord {
-  const record: OperationRecord = {
-    operation_id: 'op-' + ++state.operationSeq + '-' + Date.now().toString(36),
-    task,
-    source: 'web',
-    submitted_by: actor,
-    submitted_at: nowIso(),
-    status: 'queued',
-    started_at: null,
-    finished_at: null,
-    result: null,
-    error: null,
-  }
-  state.operations.unshift(record)
-  addAudit(actor, 'operation', task, 'accepted', JSON.stringify({ operation_id: record.operation_id }))
-  return record
-}
-
-function accepted(record: OperationRecord): MockResult {
-  return ok({ operation_id: record.operation_id, status: 'queued', submitted_at: record.submitted_at }, '操作已受理', 202)
-}
-
-function beginRunning(record: OperationRecord): void {
-  if (record.status !== 'queued') return
-  record.status = 'running'
-  record.started_at = nowIso()
-}
-
-function jitter(): number {
-  return Math.floor(Math.random() * 800)
-}
-
-function finishFeature(record: OperationRecord, actor: string, key: string): void {
-  if (record.status !== 'running') return
-  record.status = 'success'
-  record.finished_at = nowIso()
-  state.completedFeatures.add(key)
-  record.result = { status: 'success', message: FEATURE_DONE_MESSAGES[key] ?? '功能执行完成' }
-  addAudit(actor, 'operation', record.task, 'success', record.result.message ?? '')
-}
-
-function finishAction(record: OperationRecord, actor: string, action: string): void {
-  if (record.status !== 'running') return
-  record.finished_at = nowIso()
-  if (action === 'start-bot') {
-    state.online = true
-    record.status = 'success'
-    record.result = { message: ASYNC_DONE_MESSAGES['start-bot'] }
-    addEvent('bot', '机器人已启动')
-  } else if (action === 'stop-bot') {
-    state.online = false
-    record.status = 'success'
-    record.result = { stopped: true, message: ASYNC_DONE_MESSAGES['stop-bot'] }
-    addEvent('bot', '机器人已停止')
-  } else if (action === 'herb') {
-    state.herbListingActive = false
-    record.status = 'success'
-    record.result = { message: ASYNC_DONE_MESSAGES.herb }
-  } else if (action === 'daily') {
-    for (const key of ['checkin', 'pill', 'sect', 'bounty', 'realm']) {
-      if (state.configValues['task_' + key + '_enabled']) state.completedFeatures.add(key)
+  if (!isAdmin) fail(404, '资源不存在')
+  if (path === '/admin/users' && method === 'GET') return ok(users.map(row => ({ ...userPublic(row),
+    account: visible.find(account => account.identity.owner_user_id === row.id)?.identity ?? null })))
+  if (path === '/admin/users' && method === 'POST') {
+    const username = String(body.username ?? '').trim()
+    const role = body.role
+    if (!/^[\w.-]{3,64}$/.test(username) || password.length < 8 || users.some(row => row.username === username)
+        || (role !== 'admin' && role !== 'owner')) fail(422, '用户名、临时密码或角色无效')
+    const loginQq = String(body.login_qq ?? '').trim()
+    const botName = String(body.bot_name ?? '').trim()
+    const initial = body.initial_config as Body | undefined
+    if (role === 'owner' && (!/^\d{1,16}$/.test(loginQq) || !botName || botName.length > 100
+        || accounts.some(item => !item.identity.deleted_at && item.identity.login_qq === loginQq)
+        || !/^wss?:\/\//.test(String(initial?.ws_url)) || !/^[1-9]\d*$/.test(String(initial?.group_id)))) {
+      fail(422, '请填写有效且未绑定的挂机 QQ、名称、连接地址和目标群')
     }
-    record.status = 'success'
-    record.result = { message: ASYNC_DONE_MESSAGES.daily }
-  } else if (action === 'explore') {
-    record.status = 'failed'
-    record.result = { status: 'failed', message: EXPLORE_FAIL_MESSAGE }
-    record.error = EXPLORE_FAIL_MESSAGE
-  } else {
-    record.status = 'success'
-    record.result = { message: ASYNC_DONE_MESSAGES[action] ?? '操作完成' }
+    const created = makeUser(username, role, password, true, true)
+    const account = role === 'owner' ? makeAccount(created, botName, loginQq,
+      { ws_url: initial!.ws_url, group_id: Number(initial!.group_id), access_token: initial!.access_token }) : null
+    users.push(created)
+    if (account) accounts.push(account)
+    audit.unshift({ id: ++nextRecord, actor_user_id: user.id, account_id: account?.identity.id ?? null,
+      event: account ? 'account.create' : 'user.create_admin', detail: '{}', created_at: now() })
+    return ok({ user: userPublic(created), account: account?.identity ?? null })
   }
-  addAudit(actor, 'operation', action, record.status, record.error ?? String(record.result?.message ?? ''))
+  const userPath = /^\/admin\/users\/(\d+)\/(active|password|revoke-sessions)$/.exec(path)
+  if (userPath && method === 'POST') {
+    const target = users.find(row => row.id === Number(userPath[1]))
+    if (!target) fail(404, '用户不存在')
+    if (userPath[2] === 'active') {
+      if (typeof body.active !== 'boolean') fail(422, 'active 必须是布尔值')
+      if (!body.active && target.role === 'admin' && users.filter(row => row.role === 'admin' && row.is_active).length === 1) {
+        fail(422, '不能停用最后一个管理员')
+      }
+      target.is_active = body.active
+      if (!target.is_active) revoke(target)
+    } else if (userPath[2] === 'password') {
+      if (password.length < 8) fail(422, '密码至少 8 位')
+      target.password = password
+      target.must_change_password = true
+      revoke(target)
+    } else revoke(target)
+    return ok({})
+  }
+  if (path === '/admin/audit' && method === 'GET') return ok(audit.slice(0, limit))
+  if (path === '/admin/logs/system' && method === 'GET') return ok(systemLogs.slice(0, limit))
+  if (path === '/admin/logs/bots' && method === 'GET') return ok(botLogs.filter(row => !qq || row.qq === qq).slice(0, limit))
+  if (path === '/admin/log-storage' && method === 'GET') return ok({ queued: 0, dropped: 0, failures: 0,
+    disk_bytes: 8420, bot_log_path: system.values.bot_log_path, system_log_path: system.values.system_log_path })
+  if (path === '/admin/system-settings' && method === 'GET') return ok({ version: system.version, values: system.values })
+  if (path === '/admin/system-settings' && method === 'PUT') {
+    checkVersion(body, system.version)
+    Object.assign(system.values, body.values)
+    return ok({ version: ++system.version, values: system.values })
+  }
+  if (path === '/captcha/providers' && method === 'GET') return ok(system.providers)
+  if (path === '/captcha/providers' && (method === 'PUT' || method === 'DELETE')) {
+    if (method === 'PUT') checkVersion(body, system.version)
+    system.providers = method === 'PUT' ? replaceProviders(body, system.providers) : []
+    return ok({ version: ++system.version, providers: system.providers, reload: [] })
+  }
+  return fail(404, 'API 路由不存在')
 }
-
-// ---------------------------------------------------------------------------
-// 配置
-// ---------------------------------------------------------------------------
-const configHandlers: MockRoute[] = [
-  {
-    method: 'GET', pattern: /^\/api\/schema$/,
-    handler: () => {
-      requireAdmin()
-      const fields = SCHEMA_FIELDS.map(field => {
-        const item: Record<string, unknown> = { ...field }
-        if (field.type === 'secret') {
-          item.secret_status = { configured: state.accessConfigured, masked: state.accessMasked }
-        }
-        return item
-      })
-      return ok({ fields })
-    },
-  },
-  {
-    method: 'GET', pattern: /^\/api\/config\/main$/,
-    handler: () => {
-      requireAdmin()
-      return ok({ version: state.configVersion, values: mainValuesForRead() })
-    },
-  },
-  {
-    method: 'PUT', pattern: /^\/api\/config\/main$/,
-    handler: ({ body }) => {
-      const actor = requireAdmin()
-      const values = body.values
-      if (typeof body.version !== 'number' || !values || typeof values !== 'object') {
-        return fail(422, '请求需包含 version 和 values')
-      }
-      if (body.version !== state.configVersion) {
-        return fail(409, '配置已被他人修改，请刷新后重试', { current_version: state.configVersion })
-      }
-      const submitted = values as Record<string, unknown>
-      const unknown = Object.keys(submitted).filter(key => !SCHEMA_FIELD_NAMES.has(key))
-      if (unknown.length) return fail(422, '包含未知配置字段：' + unknown.join('、'))
-      for (const [key, value] of Object.entries(submitted)) {
-        const validationError = validateMainValue(key, value)
-        if (validationError) return fail(422, validationError)
-      }
-      const merged = { ...state.configValues, ...submitted }
-      if (Number(merged.reconnect_max_seconds) < Number(merged.reconnect_initial_seconds)) {
-        return fail(422, '重连最大间隔不能小于初始间隔')
-      }
-      for (const [key, value] of Object.entries(submitted)) {
-        if (key === 'access_token') {
-          state.accessConfigured = value != null && String(value) !== ''
-          if (state.accessConfigured) state.accessMasked = 'sk-****' + Math.random().toString(16).slice(2, 6)
-          continue
-        }
-        const type = SCHEMA_FIELDS.find(field => field.name === key)?.type
-        state.configValues[key] = value !== null && value !== ''
-          && ['int', 'float', 'qq', 'qq_nullable'].includes(type ?? '') ? Number(value) : value
-      }
-      state.configVersion += 1
-      addAudit(actor, 'config.save', 'main', 'success', '变更 ' + Object.keys(submitted).length + ' 个字段')
-      addEvent('config', '主配置已保存并应用')
-      return ok({
-        version: state.configVersion,
-        changed: Object.keys(submitted),
-        secrets_changed: 'access_token' in submitted,
-        application: { applied: true },
-      }, '配置已保存')
-    },
-  },
-  {
-    method: 'GET', pattern: /^\/api\/config\/lists\/(?<key>[^/]+)$/,
-    handler: ({ params }) => {
-      requireAdmin()
-      if (!LIST_KEYS.has(params.key)) return fail(404, '名单类型不存在')
-      return ok({ version: state.configVersion, items: structuredClone(state.lists[params.key]) })
-    },
-  },
-  {
-    method: 'PUT', pattern: /^\/api\/config\/lists\/(?<key>[^/]+)$/,
-    handler: ({ params, body }) => {
-      const actor = requireAdmin()
-      if (!LIST_KEYS.has(params.key)) return fail(404, '名单类型不存在')
-      if (typeof body.version !== 'number') return fail(422, 'version 必须是整数')
-      if (!Array.isArray(body.items)) return fail(422, 'items 必须是数组')
-      if (body.version !== state.configVersion) {
-        return fail(409, '配置已被他人修改，请刷新后重试', { current_version: state.configVersion })
-      }
-      if (params.key === 'dual-partners') {
-        for (const item of body.items) {
-          if (!item || typeof item.dao_id !== 'string' || !item.dao_id.trim()
-            || !Number.isInteger(item.count) || item.count < 1 || item.count > 100) {
-            return fail(422, '双修对象需填写道号和 1 到 100 之间的次数')
-          }
-        }
-      }
-      if (params.key === 'gift-whitelist'
-        && body.items.some(item => !/^\d{1,16}$/.test(String(item)))) {
-        return fail(422, '白名单 QQ 号必须是 1 到 16 位数字')
-      }
-      if (params.key === 'custom-commands') {
-        for (const item of body.items) {
-          if (!item || !/^([01]\d|2[0-3]):[0-5]\d$/.test(String(item.time))
-            || typeof item.command !== 'string' || !item.command.trim()
-            || !Number.isInteger(item.count) || item.count < 1 || item.count > 100
-            || !Number.isInteger(item.interval) || item.interval < 0 || item.interval > 3600
-            || typeof item.enabled !== 'boolean') {
-            return fail(422, '指令计划中包含无效时间、指令、次数或间隔')
-          }
-        }
-      }
-      let items = body.items
-      if (params.key === 'captcha-providers') {
-        const existing = state.lists[params.key] as Array<{ id: number; name: string; api_key_masked: string }>
-        let nextId = Math.max(0, ...existing.map(item => item.id)) + 1
-        items = body.items.map((item, index) => {
-          if (!item || typeof item.name !== 'string' || !item.name.trim()
-            || typeof item.base_url !== 'string' || !/^https?:\/\//.test(item.base_url)
-            || typeof item.model !== 'string' || !item.model.trim()
-            || typeof item.enabled !== 'boolean') {
-            throw new MockHttpError(422, '第 ' + (index + 1) + ' 个服务商需填写名称、模型和有效 HTTP 服务地址')
-          }
-          const name = item.name.trim()
-          const previous = existing.find(provider => provider.name === name)
-          const apiKey = typeof item.api_key === 'string' ? item.api_key.trim() : ''
-          const maskedKey = apiKey ? maskSecret(apiKey) : previous?.api_key_masked
-          if (!maskedKey) {
-            throw new MockHttpError(422, '新服务商「' + name + '」必须填写 API 密钥')
-          }
-          return {
-            id: previous?.id ?? nextId++,
-            name,
-            base_url: item.base_url.trim(),
-            model: item.model.trim(),
-            enabled: item.enabled,
-            api_key_configured: true,
-            api_key_masked: maskedKey,
-          }
-        })
-      }
-      state.lists[params.key] = items
-      state.configVersion += 1
-      addAudit(actor, 'config.save', params.key, 'success', '更新 ' + body.items.length + ' 条记录')
-      addEvent('config', '名单已更新：' + params.key)
-      return ok({ version: state.configVersion, application: { applied: true } }, '名单已保存')
-    },
-  },
-  {
-    method: 'GET', pattern: /^\/api\/config\/captcha\/settings$/,
-    handler: () => {
-      requireAdmin()
-      const enabled = !!state.configValues.captcha_ai_enabled && state.captcha.enabled
-      return ok({
-        version: state.configVersion,
-        values: {
-          enabled,
-          timeout: state.captcha.timeout,
-          confidence_threshold: state.captcha.confidence_threshold,
-          click_action: state.captcha.click_action,
-        },
-      })
-    },
-  },
-  {
-    method: 'PUT', pattern: /^\/api\/config\/captcha\/settings$/,
-    handler: ({ body }) => {
-      const actor = requireAdmin()
-      if (typeof body.version !== 'number' || !body.values || typeof body.values !== 'object') {
-        return fail(422, '请求需包含 version 和 values')
-      }
-      if (body.version !== state.configVersion) {
-        return fail(409, '配置已被他人修改，请刷新后重试', { current_version: state.configVersion })
-      }
-      const values = body.values as Record<string, unknown>
-      const allowed = new Set(['enabled', 'timeout', 'confidence_threshold', 'click_action'])
-      const unknown = Object.keys(values).filter(key => !allowed.has(key))
-      if (unknown.length) return fail(422, '包含未知验证码字段：' + unknown.join('、'))
-      const timeout = values.timeout ?? state.captcha.timeout
-      const confidence = values.confidence_threshold ?? state.captcha.confidence_threshold
-      const clickAction = values.click_action ?? state.captcha.click_action
-      if (typeof timeout !== 'number' || !Number.isInteger(timeout) || timeout < 5 || timeout > 600) {
-        return fail(422, '识别超时必须是 5 到 600 之间的整数')
-      }
-      if (typeof confidence !== 'number' || confidence < 0.01 || confidence > 1) {
-        return fail(422, '置信度阈值必须在 0.01 到 1 之间')
-      }
-      if (typeof clickAction !== 'string' || !clickAction.trim()) {
-        return fail(422, '按钮 action 不能为空')
-      }
-      Object.assign(state.captcha, values)
-      if ('enabled' in values) state.configValues.captcha_ai_enabled = !!values.enabled
-      if ('click_action' in values && typeof values.click_action === 'string') {
-        state.configValues.captcha_click_action = values.click_action
-      }
-      state.configVersion += 1
-      addAudit(actor, 'config.save', 'captcha', 'success', '验证码识别设置已更新')
-      addEvent('config', '验证码识别设置已更新')
-      return ok({ version: state.configVersion, application: { applied: true } }, '验证码设置已保存')
-    },
-  },
-]
-
-function mainValuesForRead(): Record<string, unknown> {
-  const values: Record<string, unknown> = { ...state.configValues }
-  values.access_token = { configured: state.accessConfigured, masked: state.accessMasked }
-  return values
-}
-
-// ---------------------------------------------------------------------------
-// 用户与审计
-// ---------------------------------------------------------------------------
-const usersAuditHandlers: MockRoute[] = [
-  {
-    method: 'GET', pattern: /^\/api\/users$/,
-    handler: () => {
-      requireAdmin()
-      return ok({ items: state.users.map(user => ({ ...user })) })
-    },
-  },
-  {
-    method: 'POST', pattern: /^\/api\/users\/create$/,
-    handler: ({ body }) => {
-      const actor = requireAdmin()
-      const username = readString(body, 'username')
-      const password = readString(body, 'password')
-      const role = readString(body, 'role') || 'owner'
-      if (!username) return fail(422, '用户名不能为空')
-      if (!/^[A-Za-z0-9_.-]{3,32}$/.test(username)) return fail(422, '用户名需为 3 到 32 位字母、数字或 ._-')
-      if (state.users.some(user => user.username === username)) return fail(422, '用户名已存在')
-      if (password.length < 8) return fail(422, '密码至少 8 位')
-      if (role !== 'admin' && role !== 'owner') return fail(422, '角色只能是 admin 或 owner')
-      const created: typeof state.users[number] = {
-        id: Math.max(...state.users.map(user => user.id)) + 1,
-        username, role, is_active: true, must_change_password: true,
-        created_at: nowIso(), last_login_at: null,
-      }
-      state.users.push(created)
-      state.passwords[username] = password
-      addAudit(actor, 'user.create', username, 'success', '临时密码已生成')
-      return ok({ id: created.id, username }, '用户已创建')
-    },
-  },
-  {
-    method: 'POST', pattern: /^\/api\/users\/(?<id>\d+)\/(?<action>[^/]+)$/,
-    handler: ({ params, body }) => {
-      const actor = requireAdmin()
-      const target = state.users.find(user => user.id === Number(params.id))
-      if (!target) return fail(404, '用户不存在')
-      switch (params.action) {
-        case 'enable':
-          target.is_active = true
-          break
-        case 'disable':
-          if (target.id === 1) return fail(422, '不能禁用当前账号')
-          target.is_active = false
-          break
-        case 'role':
-          return fail(422, '用户角色创建后不可更改')
-        case 'reset-password': {
-          const password = readString(body, 'password')
-          if (password.length < 8) return fail(422, '密码至少 8 位')
-          state.passwords[target.username] = password
-          target.must_change_password = true
-          break
-        }
-        case 'revoke-sessions':
-          if (target.id === 1) state.session.active = false
-          addAudit(actor, 'user.revoke_sessions', target.username, 'success', '撤销全部会话')
-          return ok({}, '用户已更新')
-        default:
-          return fail(404, '用户操作不存在')
-      }
-      addAudit(actor, 'user.' + params.action, target.username, 'success', '')
-      return ok({}, '用户已更新')
-    },
-  },
-  {
-    method: 'GET', pattern: /^\/api\/audit$/,
-    handler: ({ query }) => {
-      requireAdmin()
-      const page = Number(query.get('page') || 1)
-      const pageSize = Number(query.get('page_size') || 50)
-      if (page < 1 || pageSize < 1 || pageSize > 100) return fail(422, '分页参数超出范围')
-      const event = query.get('event') || ''
-      const result = query.get('result') || ''
-      const matched = state.audit.filter(entry =>
-        (!event || entry.event === event) && (!result || entry.result === result))
-      const start = (page - 1) * pageSize
-      return ok({
-        items: matched.slice(start, start + pageSize).map(entry => ({ ...entry })),
-        page, page_size: pageSize, total: matched.length,
-      })
-    },
-  },
-]
-
-function maskSecret(value: string): string {
-  return value.length <= 8 ? '****' : value.slice(0, 4) + '****' + value.slice(-4)
-}
-
-// 匹配顺序：具体路由在前，动态段在后
-export const routes: MockRoute[] = [
-  ...authHandlers,
-  ...operationsHandlers,
-  ...configHandlers,
-  ...usersAuditHandlers,
-]
