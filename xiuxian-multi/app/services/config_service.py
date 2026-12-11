@@ -171,11 +171,15 @@ class ConfigService:
             account.auto_start = _parse_bool(auto_start)
         row.version += 1
         row.updated_by = actor_id
+        db.add(AuditLog(actor_user_id=actor_id, account_id=account_id,
+            event="account.config.save",
+            detail=json.dumps({"fields": sorted(clean)})))
         db.flush()
         return row.version
 
     def replace_list(self, db: Session, account_id: int, list_name: str,
-                     items: list[dict], actor_id: int) -> int:
+                     items: list[dict], actor_id: int,
+                     expected_version: int | None = None) -> int:
         self._account(db, account_id)
         if list_name not in {"dual_partners", "gift_whitelist", "custom_commands"}:
             raise ConfigError("未知名单类型")
@@ -184,6 +188,8 @@ class ConfigService:
             BotAccountSetting.account_id == account_id).with_for_update())
         if row is None:
             raise ValueError("账号设置尚未初始化")
+        if expected_version is not None and row.version != expected_version:
+            raise VersionConflict(row.version)
         db.execute(delete(AccountListItem).where(
             AccountListItem.account_id == account_id,
             AccountListItem.list_name == list_name))
@@ -193,6 +199,10 @@ class ConfigService:
                                    payload=json.dumps(item, ensure_ascii=False)))
         row.version += 1
         row.updated_by = actor_id
+        db.add(AuditLog(actor_user_id=actor_id, account_id=account_id,
+            event="account.list.replace",
+            detail=json.dumps({"list_name": list_name,
+                               "count": len(clean)})))
         db.flush()
         return row.version
 

@@ -178,7 +178,7 @@ Web 角色 `admin` 与群内 `admin_qq` 是独立权限。`admin_qq` 只授权�
 
 ### 3.7 管理员与 Owner 全流程
 
-1. 运维人员为新项目准备独立数据库和密钥，运行 `migrate`、`check-db`、`bootstrap`，随后启动单实例 Web 服务；健康检查确认数据库标记、schema 版本和运行锁有效。
+1. 运维人员为新项目准备数据库服务器账号和密钥，运行 `migrate` 创建缺失的项目数据库并安装或升级 schema，再运行 `bootstrap` 创建管理员，随后启动单实例 Web 服务；健康检查确认数据库标记、schema 版本和运行锁有效。
 2. 管理员登录后创建 Owner，在同一事务内提交 Web 用户、唯一且不可变的挂机 QQ、bot 档案和初始连接配置；重复用户名或活跃 QQ 时整体拒绝创建，不留下半成品。
 3. Owner 首次登录修改临时密码后进入唯一绑定 bot。Owner 可修改 bot 名称、连接和业务内容，但 QQ 只读；管理员可在账号列表进入任意 bot，并在系统设置中维护默认 AI、endpoint allowlist 和日志策略。
 4. 保存连接配置时先做字段、密钥和版本校验，再提交配置；运行中的 bot 仅重载本账号。随后用 `get_login_info` 校验登录 QQ，通过后进入业务就绪并启动本账号任务。配置已保存但重载失败时明确显示“未应用”和重试操作。
@@ -203,7 +203,7 @@ Web 角色 `admin` 与群内 `admin_qq` 是独立权限。`admin_qq` 只授权�
 - `app_metadata` 产品标记，固定 `product_name = 'xiuxian-multi'`，由 `check-db` 与 Web 启动共同校验。
 - `schema_migrations` 记录本子项目已应用的 schema 版本。
 
-新安装流程为创建空数据库，运行本项目的 `migrate` 和 `check-db`，用 `bootstrap` 创建管理员，再启动服务、登录并建档。仅 `migrate` 可初始化无产品标记的空库。无标记但已有表、产品标记错误或 schema 未就绪时，Web、`bootstrap` 和其它写入口停止操作并报告原因。初始化中断时按安装说明检查并恢复新库，再运行检查。未来版本通过本项目自己的 `002_*` 等 migration 演进。给新项目分配只对新库有权限的数据库用户。
+开发期间维护一份当前完整的 `001_init.sql`，不为尚未部署的阶段拆分 `002` 等增量文件。新安装运行一次 `migrate`，命令会在 database 不存在时创建 database 并应用完整 schema；已有开发测试库再次运行同一命令时，只创建缺失或更新过的身份保护触发器。部署时 database 为空，同一命令直接建立完整 schema。创建 database 所需的 MySQL `CREATE` 权限只在 database 尚不存在时使用；database 已存在时不要求该权限。随后用 `bootstrap` 创建管理员，再启动服务、登录并建档。无标记但已有表或产品标记错误时，migrate、Web、`bootstrap` 和其它写入口停止操作并报告原因。给新项目分配独立数据库用户，不要将本项目指向 `xiuxian-web` 数据库。
 
 首次使用由管理员重新创建 Web 用户、QQ 档案和业务设置。如后续需要批量转移配置，可另行设计显式文件导入。旧项目的数据和凭据留在其原数据库。
 
@@ -362,15 +362,30 @@ Pinia runtime store 以 `accountId` 参数执行 refresh、submit 和 waitFor。
 
 依赖 A 和 B。所有账号 API 通过统一授权依赖，不允许路由遗漏 account scope 检查。
 
-- [ ] **C1 管理员和 Owner 创建 API**：仅 admin 创建 admin 或 owner。创建 Owner 时表单要求 Web 用户名、临时密码、QQ、bot 名称及初始连接配置，同事务创建 AppUser(owner) 和 BotAccount；admin 用户只创建 AppUser(admin)。首次登录必须改密码。验证公开注册不存在、QQ 必填唯一、数据库及所有 API 阻止改 QQ、角色不能互换、唯一 owner/bot 绑定。
-- [ ] **C2 Bot API 与配置**：admin 可管理所有 bot，owner 可修改自己 bot 的所有可变配置，包括 ws_url、token、group_id、任务、名单、provider 和 bot debug。检查 login_qq 字段不可写、越权 owner 访问其它 id 返回 404、secret 只写不读、CSRF 和版本并发冲突正确。
-- [ ] **C3 默认 provider API**：实现仅 admin 可读写/清空默认 provider。Owner 无权修改系统默认；admin 或 owner 可读写 owner bot 自有 provider。审计不泄漏 key；所有 endpoint 遵循出口策略，改变 endpoint 要求重新填写 key。
-- [ ] **C4 用户与生命周期管理 API**：实现 admin 查看所有用户、禁用/启用、重置密码、撤销会话、启停/删除任意 bot。检查禁用 owner 后其会话立即撤销但 bot 是否停止由 admin 单独决定；禁止角色互换，不能禁用最后一个有效 admin。
-- [ ] **C5 状态和操作 API**：将 status、异步操作、功能执行和历史记录按 account ID 隔离。检查用户不能通过修改 path、operation ID 或 payload 跨账号读取或操作。
-- [ ] **C6 新 API 路由完整性**：确保 `/api/accounts/{id}/...` 覆盖档案配置、运行操作和历史记录，不存在隐式默认档案。检查未指定 account ID 的业务请求一律不执行。
-- [ ] **C7 API 权限回归**：覆盖 admin、owner、另一个 owner、禁用 owner、无效登录、登录失败限速、CSRF 和撤销会话。验证 owner 只能访问绑定 bot、不能更改 QQ；admin 可以访问所有 bot 和全局日志。
-- [ ] **C8 系统设置与日志 API**：实现 bot/system 日志路径、轮转上限、保留规则及 provider endpoint allowlist 的读取/保存，使用系统级独立版本且仅 admin 可修改。提供 admin 全局 bot 日志、单账号 bot 日志、系统日志和 owner 本账号日志查询。检查 owner 不能读系统日志或改全局日志设置，更新自身 bot debug 不影响其它账号。
-- [ ] **C9 数据库非阻塞**：把 async route/service 中的同步 SQLAlchemy 工作放进独立线程内完成，或采用异步驱动。检查每个 Session 在一个线程内创建、使用、关闭，配置行锁在数据库事务范围内释放，慢查询不会阻塞其它账号状态轮询和操作。
+- [x] **C1 管理员和 Owner 创建 API**：仅 admin 创建 admin 或 owner。创建 Owner 时表单要求 Web 用户名、临时密码、QQ、bot 名称及初始连接配置，同事务创建 AppUser(owner) 和 BotAccount；admin 用户只创建 AppUser(admin)。首次登录必须改密码。验证公开注册不存在、QQ 必填唯一、数据库及所有 API 阻止改 QQ、角色不能互换、唯一 owner/bot 绑定。
+  - 检查记录：ASGI/SQLite 回归验证管理员建档、Owner 首次改密、登录 QQ API 写入拒绝；MySQL 5.7 独立临时库验证 role 与 login_qq 触发器拒绝更新且原值不变。临时库已删除。
+- [x] **C2 Bot API 与配置**：admin 可管理所有 bot，owner 可修改自己 bot 的所有可变配置，包括 ws_url、token、group_id、任务、名单、provider 和 bot debug。检查 login_qq 字段不可写、越权 owner 访问其它 id 返回 404、secret 只写不读、CSRF 和版本并发冲突正确。
+  - 检查记录：SQLite 服务回归验证配置版本冲突、secret 加密/脱敏、名单按账号保存；ASGI 回归验证越权 404、login_qq 不可写、CSRF 缺失拒绝及名单版本冲突。
+- [x] **C3 默认 provider API**：实现仅 admin 可读写/清空默认 provider。Owner 无权修改系统默认；admin 或 owner 可读写 owner bot 自有 provider。审计不泄漏 key；所有 endpoint 遵循出口策略，改变 endpoint 要求重新填写 key。
+  - 检查记录：ASGI/SQLite 回归验证管理员可写默认 provider、allowlist 外 endpoint 拒绝、key 不出现在响应、系统默认读写由管理员依赖保护；服务回归验证 endpoint 改变需重新填写 key、provider 存储加密并按 scope 隔离。未发起 provider 网络请求。
+- [x] **C4 用户与生命周期管理 API**：实现 admin 查看所有用户、禁用/启用、重置密码、撤销会话、启停/删除任意 bot。检查禁用 owner 后其会话立即撤销但 bot 是否停止由 admin 单独决定；禁止角色互换，不能禁用最后一个有效 admin。
+  - 检查记录：ASGI/SQLite 回归验证 Owner 禁用后现有会话立即失效、最后一个 admin 禁用被拒绝、管理员禁用/删除 bot 时先进入账号生命周期控制并停止对应 runtime；测试使用控制器 mock，无 OneBot 连接。
+- [x] **C5 状态和操作 API**：将 status、异步操作、功能执行和历史记录按 account ID 隔离。检查用户不能通过修改 path、operation ID 或 payload 跨账号读取或操作。
+  - 检查记录：路由统一使用 account scope 依赖；ASGI/SQLite 回归验证改 account path 和跨账号 operation ID 均返回 404。启停与功能操作经 `RuntimeControlService` 的账号级锁调度。
+- [x] **C6 新 API 路由完整性**：确保 `/api/accounts/{id}/...` 覆盖档案配置、运行操作和历史记录，不存在隐式默认档案。检查未指定 account ID 的业务请求一律不执行。
+  - 检查记录：检查全部 API 路由，档案配置、名单、验证码、provider、状态、事件、日志、运行操作及操作轮询均显式接收 account ID；仅全局管理 API 不带账号 ID。
+- [x] **C7 API 权限回归**：覆盖 admin、owner、另一个 owner、禁用 owner、无效登录、登录失败限速、CSRF 和撤销会话。验证 owner 只能访问绑定 bot、不能更改 QQ；admin 可以访问所有 bot 和全局日志。
+  - 检查记录：完整离线回归 56 项通过、1 项跳过。覆盖 admin、两个 Owner、禁用用户、无效登录与 10 次失败限速、CSRF、撤销会话、QQ 不可变、跨账号 404、全局日志权限及 provider key 脱敏。跳过项是依赖 `TEST_MYSQL_*` 环境变量的 advisory lock 回归；阶段 B 已有 3007 端口 advisory lock 实测记录。
+- [x] **C8 系统设置与日志 API**：实现 bot/system 日志路径、轮转上限、保留规则及 provider endpoint allowlist 的读取/保存，使用系统级独立版本且仅 admin 可修改。提供 admin 全局 bot 日志、单账号 bot 日志、系统日志和 owner 本账号日志查询。检查 owner 不能读系统日志或改全局日志设置，更新自身 bot debug 不影响其它账号。
+  - 检查记录：ASGI/SQLite 回归验证系统设置读取/保存使用独立 version、provider allowlist 持久化、Owner 不能读取系统日志或系统设置；日志服务回归覆盖账号分流、系统日志、轮转和保留策略。路径与轮转配置在下次启动时加载。
+- [x] **C9 数据库非阻塞**：把 async route/service 中的同步 SQLAlchemy 工作放进独立线程内完成，或采用异步驱动。检查每个 Session 在一个线程内创建、使用、关闭，配置行锁在数据库事务范围内释放，慢查询不会阻塞其它账号状态轮询和操作。
+  - 检查记录：async route 的 SQL 查询和事务统一经 `db_call` 在线程池内创建、使用、关闭 Session；认证与账号归属依赖也在线程池执行。生命周期配置加载、自动启动查询、默认 provider 查询和运行事件写入在线程执行。完整 mock 生命周期回归通过。
+
+#### 开发期 schema 文件策略
+
+- 开发期保持一份完整的 `migrations/001_init.sql`，不把未发布阶段拆成 `002` 等增量 SQL 文件。
+- `python -m app.cli migrate` 同时用于全新部署和已有开发测试库。前者创建当前完整 schema，后者补齐当前 schema 的身份保护触发器。
+- 检查记录：MySQL 5.7.44 临时测试库验证身份保护触发器；本地静态检查覆盖完整 SQL 的触发器分段和 database 创建分支。migrate 整体未连接本机 MySQL 端到端执行。
 
 阶段 C 完成条件为 C1–C9 全部 `[x]`，并通过各权限角色的 API 回归。
 

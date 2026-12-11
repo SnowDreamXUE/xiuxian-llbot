@@ -43,7 +43,7 @@ class RuntimeControlService:
             if existing is not None and not existing._stopped:
                 raise RuntimeAlreadyRunning(
                     f"账号 {account_id} 已经启动或正在启动")
-            cfg = self._load_account_config(account_id)
+            cfg = await asyncio.to_thread(self._load_account_config, account_id)
             if not cfg["account_enabled"]:
                 raise RuntimeError(f"账号 {account_id} 已禁用，不能启动")
             for other_id, runtime in self.runtimes.items():
@@ -78,19 +78,28 @@ class RuntimeControlService:
 
     async def stop_account(self, account_id: int) -> None:
         async with self._account_lock(account_id):
-            runtime = self.runtimes.get(account_id)
-            if runtime is None:
-                return
-            self.stopping_accounts.add(account_id)
-            try:
-                await runtime.shutdown()
-            except Exception:
-                logger.exception("停止账号 runtime 失败，保留运行时注册")
-                raise
-            else:
-                self.runtimes.pop(account_id, None)
-            finally:
-                self.stopping_accounts.discard(account_id)
+            await self._stop_runtime(account_id)
+
+    async def change_account(self, account_id: int, *, stop: bool, change):
+        async with self._account_lock(account_id):
+            if stop:
+                await self._stop_runtime(account_id)
+            return await change()
+
+    async def _stop_runtime(self, account_id: int) -> None:
+        runtime = self.runtimes.get(account_id)
+        if runtime is None:
+            return
+        self.stopping_accounts.add(account_id)
+        try:
+            await runtime.shutdown()
+        except Exception:
+            logger.exception("停止账号 runtime 失败，保留运行时注册")
+            raise
+        else:
+            self.runtimes.pop(account_id, None)
+        finally:
+            self.stopping_accounts.discard(account_id)
 
     def reload_account(self, account_id: int, actor_id: int | None = None,
                        source_ip: str | None = None) -> dict:
@@ -98,29 +107,25 @@ class RuntimeControlService:
         if runtime is None:
             return {"applied": False, "reason": "账号未运行"}
         new_config = self._load_account_config(account_id)
-        old_config = runtime.cfg
-        changed = [key for key, value in new_config.items()
-                   if not key.startswith("_") and old_config.get(key) != value]
-        secrets_changed = [key for key in changed if key == "access_token"]
-        result = runtime.apply_config(new_config, changed, secrets_changed)
-        result.update({"applied": True, "changed": changed})
-        return result
+        return self._apply_config(runtime, new_config)
 
     async def reload_account_serialized(self, account_id: int,
                                        actor_id: int | None = None,
                                        source_ip: str | None = None) -> dict:
         async with self._account_lock(account_id):
-            return self.reload_account(account_id, actor_id, source_ip)
+            runtime = self.runtimes.get(account_id)
+            if runtime is None:
+                return {"applied": False, "reason": "账号未运行"}
+            new_config = await asyncio.to_thread(
+                self._load_account_config, account_id)
+            return self._apply_config(runtime, new_config)
 
     async def reload_provider_scope(self, scope: str,
                                    account_id: int | None = None) -> list[dict]:
         if scope == "account":
             targets = [account_id] if account_id is not None else []
         elif scope == "system":
-            with self.session_factory() as db:
-                targets = list(db.scalars(select(
-                    AccountCaptchaSetting.account_id).where(
-                        AccountCaptchaSetting.provider_mode == "default")))
+            targets = await asyncio.to_thread(self._default_provider_accounts)
         else:
             raise ValueError("Provider scope must be system or account")
         results = []
@@ -134,7 +139,7 @@ class RuntimeControlService:
             except Exception as error:
                 logger.exception("账号 %s Provider 热更新失败", target_id)
                 results.append({"account_id": target_id, "applied": False,
-                                "error": str(error)[:300]})
+                                "error": "账号 Provider 热更新失败"})
         return results
 
     def get_runtime(self, account_id: int) -> BotRuntime | None:
@@ -159,6 +164,12 @@ class RuntimeControlService:
                        "log_storage": self.logs.storage_status()})
         return status
 
+    def _default_provider_accounts(self) -> list[int]:
+        with self.session_factory() as db:
+            return list(db.scalars(select(
+                AccountCaptchaSetting.account_id).where(
+                    AccountCaptchaSetting.provider_mode == "default")))
+
     def list_statuses(self) -> list[dict]:
         with self.session_factory() as db:
             accounts = list(db.scalars(select(BotAccount).where(
@@ -166,10 +177,7 @@ class RuntimeControlService:
         return [self.get_status(account.id) for account in accounts]
 
     async def start_auto_accounts(self) -> list[dict]:
-        with self.session_factory() as db:
-            account_ids = list(db.scalars(select(BotAccount.id).where(
-                BotAccount.deleted_at.is_(None), BotAccount.enabled.is_(True),
-                BotAccount.auto_start.is_(True)).order_by(BotAccount.id)))
+        account_ids = await asyncio.to_thread(self._auto_start_account_ids)
         results = []
         for account_id in account_ids:
             try:
@@ -207,7 +215,33 @@ class RuntimeControlService:
         with self.session_factory() as db:
             return self.config.load_bot_config(db, account_id)
 
+    def _auto_start_account_ids(self) -> list[int]:
+        with self.session_factory() as db:
+            return list(db.scalars(select(BotAccount.id).where(
+                BotAccount.deleted_at.is_(None), BotAccount.enabled.is_(True),
+                BotAccount.auto_start.is_(True)).order_by(BotAccount.id)))
+
+    @staticmethod
+    def _apply_config(runtime: BotRuntime, new_config: dict) -> dict:
+        old_config = runtime.cfg
+        changed = [key for key, value in new_config.items()
+                   if not key.startswith("_") and old_config.get(key) != value]
+        secrets_changed = [key for key in changed if key == "access_token"]
+        result = runtime.apply_config(new_config, changed, secrets_changed)
+        result.update({"applied": True, "changed": changed})
+        return result
+
     def _record_event(self, account_id: int, kind: str, summary: str) -> None:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            self._record_event_sync(account_id, kind, summary)
+        else:
+            loop.create_task(asyncio.to_thread(
+                self._record_event_sync, account_id, kind, summary))
+
+    def _record_event_sync(self, account_id: int, kind: str,
+                           summary: str) -> None:
         try:
             with self.engine.begin() as connection:
                 connection.execute(insert(RuntimeEvent).values(

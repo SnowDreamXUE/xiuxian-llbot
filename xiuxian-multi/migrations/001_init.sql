@@ -154,3 +154,22 @@ CREATE TABLE system_logs (
   created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   KEY ix_system_logs_created (created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- immutable-identity-triggers
+CREATE TRIGGER app_users_role_immutable
+BEFORE UPDATE ON app_users
+FOR EACH ROW
+BEGIN
+  IF NOT (NEW.role <=> OLD.role) THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'user role is immutable';
+  END IF;
+END
+-- migration-statement
+CREATE TRIGGER bot_accounts_login_qq_immutable
+BEFORE UPDATE ON bot_accounts
+FOR EACH ROW
+BEGIN
+  IF NOT (NEW.login_qq <=> OLD.login_qq) THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'login QQ is immutable';
+  END IF;
+END

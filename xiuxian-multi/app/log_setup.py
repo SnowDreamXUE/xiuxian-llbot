@@ -218,11 +218,13 @@ class LogManager:
                  max_bytes: int = MAX_BYTES,
                  backup_count: int = BACKUP_COUNT,
                  engine=None, retention_days: int = 30,
-                 max_total_bytes: int = 1024 * 1024 * 1024):
+                 max_total_bytes: int = 1024 * 1024 * 1024,
+                 system_root: Path | None = None):
         if max_bytes < 1 or backup_count < 1 or retention_days < 1 \
                 or max_total_bytes < 1:
             raise ValueError("日志上限、保留份数、天数和目录容量必须大于 0")
         self.root = Path(root)
+        self.system_root = Path(system_root) if system_root else self.root / "system"
         self.max_bytes = max_bytes
         self.backup_count = backup_count
         self.retention_days = retention_days
@@ -239,7 +241,7 @@ class LogManager:
             "login_qq=%(login_qq)s bot=%(bot_name)s %(name)s %(message)s")
 
     def setup_system_logger(self) -> logging.Logger:
-        path = self.root / "system" / "system.log"
+        path = self.system_root / "system.log"
         logger = logging.getLogger("xiuxian_multi.system")
         with self._lock:
             if not any(getattr(handler, "baseFilename", None) == str(path.resolve())
@@ -335,26 +337,35 @@ class LogManager:
         """Remove expired archives and oldest archives beyond the total cap."""
         cutoff = datetime.now().timestamp() - self.retention_days * 86400
         archives = []
+        bot_root = self.root.resolve()
+        system_root = self.system_root.resolve()
+        roots = {bot_root, system_root}
+        if bot_root in system_root.parents:
+            roots.discard(system_root)
+        elif system_root in bot_root.parents:
+            roots.discard(bot_root)
         with self._lock:
-            for path in self.root.rglob("*.gz"):
-                try:
-                    stat = path.stat()
-                except OSError:
-                    continue
-                if stat.st_mtime < cutoff:
+            for root in roots:
+                for path in root.rglob("*.gz"):
                     try:
-                        path.unlink()
+                        stat = path.stat()
                     except OSError:
                         continue
-                else:
-                    archives.append((stat.st_mtime, stat.st_size, path))
+                    if stat.st_mtime < cutoff:
+                        try:
+                            path.unlink()
+                        except OSError:
+                            continue
+                    else:
+                        archives.append((stat.st_mtime, stat.st_size, path))
             total_size = 0
-            for path in self.root.rglob("*"):
-                if path.is_file():
-                    try:
-                        total_size += path.stat().st_size
-                    except OSError:
-                        pass
+            for root in roots:
+                for path in root.rglob("*"):
+                    if path.is_file():
+                        try:
+                            total_size += path.stat().st_size
+                        except OSError:
+                            pass
             for _modified, size, path in sorted(archives):
                 if total_size <= self.max_total_bytes:
                     break

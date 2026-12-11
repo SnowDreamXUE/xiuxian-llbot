@@ -13,9 +13,10 @@ from sqlalchemy import func, select
 
 from .auth.service import AuthService
 from .db.engine import (assert_product_database, check_database,
-                        create_db_engine, database_process_lock,
+                        create_db_engine, create_server_engine,
+                        database_process_lock, ensure_database_exists,
                         make_session_factory,
-                        migrate_empty_database)
+                        migrate_database)
 from .models.orm import (AppUser, BotAccount, BotAccountSettingValue,
                          CaptchaProvider, SystemSetting, SystemSettingValue)
 from .secrets import SecretBox
@@ -30,14 +31,20 @@ def _database():
 
 
 def command_migrate(_args):
-    settings, engine, _sessions = _database()
+    settings = load_settings()
+    server_engine = create_server_engine(settings)
+    engine = None
     try:
-        with database_process_lock(engine, settings.db_name):
-            migrate_empty_database(engine)
+        with database_process_lock(server_engine, settings.db_name):
+            ensure_database_exists(server_engine, settings.db_name)
+            engine = create_db_engine(settings)
+            migrate_database(engine)
             check_database(engine)
     finally:
-        engine.dispose()
-    print("xiuxian-multi migration ready")
+        if engine is not None:
+            engine.dispose()
+        server_engine.dispose()
+    print("xiuxian-multi database and schema ready")
 
 
 def command_check_db(_args):
@@ -89,7 +96,7 @@ def command_bootstrap(_args):
 def main():
     parser = argparse.ArgumentParser(prog="xiuxian-multi")
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("migrate", help="Install the initial schema into an empty database")
+    commands.add_parser("migrate", help="Create the database if needed and install or update the current schema")
     commands.add_parser("check-db", help="Check product marker, schema, and encrypted secrets")
     commands.add_parser("bootstrap", help="Create the first administrator")
     args = parser.parse_args()
