@@ -1,10 +1,13 @@
 {
   "name": "xiaoxiao-onebot-button-bridge",
-  "version": "0.1.2",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
   "main": "index.js",
   "files": ["index.js", "keyboard.js", "protobuf.js"],
+  "scripts": {
+    "test": "node --test"
+  },
   "peerDependencies": {
     "@luckylillia-dev/plugin-onebot11": "^1.2.0",
     "@luckylillia-dev/plugin-nt-protocol": "^1.1.6",
@@ -13,7 +16,7 @@
   "llbot": {
     "title": "OneBot 11 原生按钮桥接",
     "category": "adapter",
-    "description": "恢复 NTQQ 内联键盘上报并提供 SnowLuma 兼容点击 action",
+    "description": "为 LLBot OneBot 11 补全 QQ 群消息的原生内联键盘上报和回调按钮点击接口",
     "service": {
       "required": ["onebot", "qqProtocol", "ntGroupApi"],
       "labels": {

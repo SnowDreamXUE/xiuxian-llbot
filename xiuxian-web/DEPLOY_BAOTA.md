@@ -10,7 +10,7 @@
 2. **MySQL 5.7**：软件商店搜索安装。已有 5.7+ 可跳过。
 3. **Python 环境管理**：在 Python 项目管理器的「环境管理」中安装 **Python 3.11**。
 
-在 LLBot 启用 OneBot 11 正向 WebSocket，连接格式设为数组，并安装工作区里的 OneBotButtonBridge v0.1.2，用于秘域、赠送确认和验证码按钮。
+在 LLBot 启用 OneBot 11 正向 WebSocket，连接格式设为「数组」，并安装启用 OneBotButtonBridge，以接收 QQ 群消息的原生键盘并调用回调按钮。 [OneBotButtonBridge 安装说明](../OneBotButtonBridge/README.md)
 
 切换旧数据库前，在旧 Web 页面关闭机器人自启动并停止旧机器人。新版启动后用原帐号登录，设置 LLBot 地址与令牌，再启动机器人。
 

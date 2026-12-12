@@ -12,6 +12,7 @@ import {
 import { decodeInlineKeyboardFromRawMessage, toOneBotKeyboard } from './keyboard.js'
 
 const ACTION_NAME = 'click_inline_keyboard_button'
+// 按消息限制缓存条数，点击时按原消息时间判断有效期。
 const BUTTON_CACHE_LIMIT = 300
 const BUTTON_CACHE_MAX_AGE = 10 * 60 * 1000
 
@@ -55,24 +56,35 @@ export function apply(ctx) {
   }))
 
   ctx.effect(() => ctx.onebot.registerAction(ACTION_NAME, async (params = {}) => {
+    if (params === null || typeof params !== 'object' || Array.isArray(params)) {
+      throw new Error('按钮点击参数必须是对象')
+    }
     const groupId = requirePositiveInteger(params.group_id, 'group_id')
     const messageSeq = requirePositiveInteger(params.message_seq ?? params.msg_seq, 'message_seq')
     const buttonId = params.button_id
     if (typeof buttonId !== 'string') throw new Error('button_id 必须是字符串')
     if (!buttonId) throw new Error('button_id 不能为空')
 
+    const botAppidFilter = params.bot_appid == null
+      ? undefined
+      : requirePositiveInteger(params.bot_appid, 'bot_appid').toString()
+    const callbackDataFilter = params.callback_data
+    if (callbackDataFilter != null && typeof callbackDataFilter !== 'string') {
+      throw new Error('callback_data 必须是字符串')
+    }
+
     const selfUin = String(ctx.qqProtocol.selfInfo.uin || '')
     if (!selfUin || !ctx.qqProtocol.selfInfo.online) throw new Error('NTQQ 账号尚未登录')
     const key = messageKey(selfUin, groupId, messageSeq)
     const cached = buttonsByMessage.get(key)
     if (!cached || !Number.isFinite(cached.messageTime) || Date.now() - cached.messageTime > BUTTON_CACHE_MAX_AGE) {
-      throw new Error('没有找到该群序号对应的近期原生按钮消息，请重新获取新面板')
+      throw new Error('没有找到该群序号对应的近期原生按钮消息，请重新获取带按钮的消息')
     }
 
     const candidates = cached.buttons.filter((item) =>
       item.id === buttonId &&
-      (params.bot_appid == null || String(params.bot_appid) === item.botAppid) &&
-      (params.callback_data == null || params.callback_data === item.action.data),
+      (botAppidFilter === undefined || botAppidFilter === item.botAppid) &&
+      (callbackDataFilter == null || callbackDataFilter === item.action.data),
     )
     if (candidates.length !== 1) throw new Error('按钮 ID、应用 ID 或回调数据未匹配到唯一原始按钮')
     const [button] = candidates
@@ -99,7 +111,7 @@ export function apply(ctx) {
       subCommand: 1,
       body: Buffer.from(requestBody),
     })
-    if (inFlight.has(key)) throw new Error('该面板已有点击请求正在处理')
+    if (inFlight.has(key)) throw new Error('该消息已有点击请求正在处理')
     inFlight.add(key)
     try {
       const response = await ctx.qqProtocol.sendPB('OidbSvcTrpcTcp.0x112e_1', request)

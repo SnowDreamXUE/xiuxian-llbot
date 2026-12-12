@@ -119,6 +119,6 @@ xiuxian-web/
 1. 沿用原库的 DB_HOST、DB_PORT、DB_NAME、DB_USER、DB_PASSWORD，以及原 APP_SECRET_KEY。账号、密码哈希、名单、任务配置、加密令牌、审计记录均随库复用。
 2. 在 xiuxian-web 的独立虚拟环境内运行 python -m app.cli check-db，检查迁移版本和密钥。缺少旧版迁移时，备份后运行 python -m app.cli migrate。换服务器时可恢复 MySQL 导出的 SQL，再使用相同密钥。
 3. 切换前，在旧 Web 的任务配置关闭机器人自启动并停止旧机器人。启动 xiuxian-web，用原管理员账号登录，在连接配置更新为 LLBot 的正向 WebSocket 地址和令牌。群号与挂机号沿用原设置。
-4. LLBot 的 WebSocket 消息格式选「数组」，启用 OneBotButtonBridge v0.1.2。切换完成后到「总览」启动机器人。
+4. LLBot 的 WebSocket 消息格式选「数组」，启用 OneBotButtonBridge v1.0.0。切换完成后到「总览」启动机器人。 [OneBotButtonBridge 安装说明](../OneBotButtonBridge/README.md)
 
 启动方式为 python run.py，部署配置放在本项目的 .env。完整部署步骤见 [DEPLOY_BAOTA.md](DEPLOY_BAOTA.md)。

@@ -1,6 +1,6 @@
 # LogCatch
 
-独立运行的 OneBot v11 群聊/私聊事件采集器。它通过 LLBot 的正向 WebSocket 连接接收并保存配置的 `group_id` 对应群聊事件，以及默认开启的私聊消息事件，不发送任何消息，也不需要导入本仓库其他子项目的代码。启用 OneBotButtonBridge 并使用数组消息格式时，按钮的 `keyboard` 段会随事件完整保存。
+独立运行的 OneBot v11 群聊/私聊事件采集器。它通过 LLBot 的正向 WebSocket 连接接收并保存配置的 `group_id` 对应群聊事件，以及默认开启的私聊消息事件，不发送任何消息，也不需要导入本仓库其他子项目的代码。LLBot 启用原生按钮桥接插件并使用数组消息格式时，群消息中的 `keyboard` 段会随事件保存。 [OneBotButtonBridge](../OneBotButtonBridge/README.md)
 
 核心代码按功能拆分在 `app/`：配置校验、消息解析、LLBot 连接、日志与验证码样本存储、事件路由各自独立。`run.py` 仍作为启动入口。
 
