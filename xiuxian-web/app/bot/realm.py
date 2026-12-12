@@ -65,31 +65,6 @@ class RealmMixin:
         finally:
             self._secret_realm_active = False
 
-    async def explore_secret_realm(self):
-        """秘境/秘域探索入口（12:31 定时）：按 realm_type 分发，null 时跳过。"""
-        realm_type = self._realm_type()
-        if not realm_type:
-            logger.info("realm_type 未配置，跳过自动探索")
-            return
-        async with self.op_lock:
-            if self._secret_realm_active:
-                logger.info("已有探索流程进行中，跳过本次定时探索")
-                return
-            r = await self.read_daily_panel("explore")
-            st = parse_daily(r)
-            if st.bounty_in_progress:
-                # 悬赏进行中：先恢复结算，再按最新状态判断探索
-                st = parse_daily(await self._resume_active_bounty())
-            if st.realm_in_progress:
-                await self._resume_active_secret_realm(st)
-                await self._restore_default_state_if_complete(
-                    "探索结算", self._daily_panel.daily_status)
-            elif st.realm_done:
-                logger.info("今日秘境/秘域已探索，跳过重复探索")
-            elif st.realm_left > 0 and not st.bounty_in_progress:
-                await self._explore_by_type(st)
-                await self.read_daily_panel("explore")
-
     async def _explore_secret_realm(
             self, status: DailyStatus = None, original_state: str = None):
         """秘境探索：进入和结算需持有 op_lock，等待结束提醒时临时释放。"""

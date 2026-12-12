@@ -22,6 +22,7 @@ const mainVersion = ref(0)
 const mainValues = ref<Record<string, any>>({})
 const error = ref('')
 const busy = ref(false)
+const runtimeBusy = ref(false)
 const saved = ref('')
 const isGift = computed(() => props.kind === 'gift')
 const isDual = computed(() => props.kind === 'dual')
@@ -184,13 +185,17 @@ async function saveMain(values: Record<string, unknown>) {
   }
 }
 
-async function setRuntime(action: string) {
+async function setRuntime(enabled: boolean) {
+  if (runtimeBusy.value) return
+  runtimeBusy.value = true
   try {
-    await runtime.submit(action)
+    await runtime.submit(enabled ? 'dual-on' : 'dual-off')
     await runtime.refresh()
-    ElMessage.success(action.endsWith('on') ? '运行开关已开启' : '运行开关已关闭')
+    ElMessage.success(enabled ? '运行开关已开启' : '运行开关已关闭')
   } catch (cause) {
     error.value = errorMessage(cause)
+  } finally {
+    runtimeBusy.value = false
   }
 }
 
@@ -232,13 +237,9 @@ function setDualTime(value: string | null) {
           <el-time-picker id="dual-time" v-model="mainValues.dual_time" format="HH:mm"
                           value-format="HH:mm" @change="setDualTime" /></div>
         <div class="field-row"><div class="field-copy"><label>当前运行状态</label><small>切换仅对本次机器人运行生效。</small></div>
-          <div class="runtime-switches">
-            <span class="status-chip" :class="runtime.status?.runtime_switches.dual_cultivation ? 'is-calm' : 'is-warning'">
-              <i></i>{{ runtime.status?.runtime_switches.dual_cultivation ? '已开启' : '已关闭' }}
-            </span>
-            <el-button size="small" @click="setRuntime('dual-on')">开启</el-button>
-            <el-button size="small" @click="setRuntime('dual-off')">关闭</el-button>
-          </div>
+          <el-switch :model-value="!!runtime.status?.runtime_switches.dual_cultivation"
+                     :disabled="!runtime.status?.online || busy || runtimeBusy"
+                     aria-label="双修运行状态" @change="setRuntime" />
         </div>
       </div>
     </section>
@@ -301,8 +302,8 @@ function setDualTime(value: string | null) {
       </el-table>
 
       <div class="panel-actions">
-        <el-button class="primary-button" type="primary" :loading="busy" @click="saveList">保存名单</el-button>
         <span v-if="saved" class="save-note">{{ saved }}</span>
+        <el-button class="primary-button" type="primary" :loading="busy" @click="saveList">保存名单</el-button>
       </div>
     </section>
 

@@ -72,7 +72,7 @@ def _submit(request: Request, response: Response, db: Session, actor: str, actio
     runtime = control.runtime
     operations = control.operations
     operation_name = {
-        "daily": "每日流程", "nightly": "晚间查漏",
+        "daily": "日常检查", "nightly": "晚间查漏",
         "explore": "单项功能:realm", "herb": "药材上架",
     }.get(action, action.replace("feature:", "单项功能:", 1))
     active = [item["task"] for item in operations.values()

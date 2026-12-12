@@ -1,10 +1,16 @@
 # -*- coding: utf-8 -*-
-"""主流程：每日流程与晚间查漏。"""
+"""日常状态检查、定时执行与补做。"""
+
+import asyncio
+import logging
+from datetime import date
 
 from ..parsers import DailyStatus, parse_daily
 from ..tz import now
 from .features import FeatureContext
 from .orchestrator import orchestrator
+
+logger = logging.getLogger("xiuxian")
 
 
 class DailyMixin:
@@ -20,7 +26,7 @@ class DailyMixin:
 
     async def read_daily_panel(self, source: str) -> str:
         try:
-            text = await self.cmd("日常")
+            text = await self.cmd("日常", keywords=("当前状态",))
             status = parse_daily(text)
             if status.state == "未知":
                 raise ValueError("未识别日常面板角色状态")
@@ -31,6 +37,21 @@ class DailyMixin:
         self._daily_panel = FeatureContext(self, text, status, now(), source)
         return text
 
-    async def run_daily(self, source: str = "daily"):
-        async with self.op_lock:
-            return await orchestrator.run(self, source)
+    async def run_daily(self, source: str = "daily", *, key: str | None = None,
+                        scheduled_date: date | None = None):
+        async with self._daily_lock:
+            takeover = self._domain_takeover_task
+            if takeover is not None and not takeover.done():
+                await asyncio.wait({takeover})
+            async with self.op_lock:
+                return await orchestrator.run(self, source, key, scheduled_date)
+
+    async def _run_daily_command(self, user_id):
+        try:
+            await self._send_group_notice(f"[CQ:at,qq={user_id}] 已安排补做日常", "日常通知")
+            result = await self.run_daily("command")
+            message = "今日任务全部完成" if result["completed"] else "日常补做结束，仍有未完成任务"
+        except Exception:
+            logger.exception("群指令补做日常失败")
+            message = "日常补做失败，请查看运行日志"
+        await self._send_group_notice(f"[CQ:at,qq={user_id}] {message}", "日常通知")

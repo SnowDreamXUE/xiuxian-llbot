@@ -191,7 +191,7 @@ class MessagingMixin:
             logger.warning("秘域地图面板已过期，忽略接管：message_id=%s", key)
             self._domain_notice("秘域地图已过期，未接管")
             return True
-        if self._secret_realm_active or self.op_lock.locked():
+        if self._secret_realm_active or self._daily_lock.locked() or self.op_lock.locked():
             logger.info("秘域地图面板到达但已有流程/任务执行，丢弃：%s", key)
             self._domain_notice("秘域流程正在执行中，未接管")
             return True
@@ -202,7 +202,7 @@ class MessagingMixin:
         self._secret_realm_active = True
         logger.info("接管秘域地图面板：message_id=%s", key)
         self._domain_notice("已接管本次秘域探索")
-        self._spawn(self._run_takeover_domain(raw))
+        self._domain_takeover_task = self._spawn(self._run_takeover_domain(raw))
         return True
 
     async def _on_group_message(self, text: str, user_id, at_me: bool, raw: dict = None):
@@ -301,7 +301,7 @@ class MessagingMixin:
             "/开启监控", "/关闭监控",
             "/开启传功提醒", "/关闭传功提醒",
             "/开启双修", "/关闭双修",
-            "/药材",
+            "/药材", "/执行日常",
         ):
             return False
         admin = self.cfg.get("admin_qq")
@@ -311,6 +311,13 @@ class MessagingMixin:
         if command in ("/开启监控", "/关闭监控"):
             self._spawn(self._run_market_command(
                 command == "/开启监控", user_id))
+        elif command == "/执行日常":
+            task = self._daily_command_task
+            if task is not None and not task.done():
+                self._spawn(self._send_group_notice(
+                    f"[CQ:at,qq={user_id}] 日常补做已安排，请等待完成", "日常通知"))
+            else:
+                self._daily_command_task = self._spawn(self._run_daily_command(user_id))
         elif command == "/药材":
             if self._herb_listing_active:
                 self._spawn(self._send_group_notice(

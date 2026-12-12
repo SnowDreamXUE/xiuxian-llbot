@@ -10,10 +10,13 @@ import logging
 import time
 from collections import deque
 from datetime import timedelta
+from functools import partial
 
+from .. import __version__
 from ..bot import XiuxianBot
 from ..log_setup import setup_logging
 from ..bot.orchestrator import FEATURES, orchestrator
+from ..services.config_schema import DAILY_TASKS, DAILY_TIME_FIELDS, daily_task_time
 from ..tz import naive_now
 
 logger = logging.getLogger("xiuxian")
@@ -24,6 +27,7 @@ RETRY_INTERVAL = 300
 
 # 热加载安全的字段（列表/开关/数值）；连接类字段变更需要受控重连
 HOT_RELOAD_FIELDS = (
+    *DAILY_TIME_FIELDS,
     "default_state", "realm_type", "master_qq", "daily_hour",
     "task_checkin_enabled", "task_pill_enabled", "task_sect_enabled",
     "task_bounty_enabled", "task_realm_enabled", "task_youlai_enabled",
@@ -73,7 +77,9 @@ class BotRuntime:
         self._scheduled_worker: asyncio.Task | None = None
         self._post_connect_task: asyncio.Task | None = None
         self._scheduler_wake = asyncio.Event()
-        self._scheduled = asyncio.Queue()
+        self._scheduled = asyncio.PriorityQueue()
+        self._scheduled_pending = {}
+        self._scheduled_started = set()
         self._ops: dict[str, asyncio.Task] = {}
         self._stopped = False
         self.errors = _RecentErrorsHandler()
@@ -83,12 +89,13 @@ class BotRuntime:
     # ---------- 生命周期 ----------
 
     async def start(self):
-        """启动连接与调度；登录号校正、立即执行一次每日流程（与旧版一致）。"""
+        """启动连接、调度和日常状态检查。"""
         self._stopped = False
         self._ws_task = asyncio.create_task(self.bot.client.run())
         logger.info(
-            "修仙 Web 启动（群 %s，挂机号 %s），目标地址：%s",
-            self.cfg["group_id"], self.cfg["self_qq"], self.cfg["ws_url"],
+            "修仙 Web 版本 %s 启动（群 %s，挂机号 %s），目标地址：%s",
+            __version__, self.cfg["group_id"], self.cfg["self_qq"],
+            self.cfg["ws_url"],
         )
         self.on_event("lifecycle", "机器人连接启动")
         self._post_connect_task = asyncio.create_task(self._post_connect_flow())
@@ -96,7 +103,7 @@ class BotRuntime:
         self._scheduled_worker = asyncio.create_task(self._run_scheduled())
 
     async def _post_connect_flow(self):
-        """连接在线后：登录号校正 → 稳定等待 → 通用指令循环 → 立即每日流程 → 坊市默认。"""
+        """连接在线后校正登录号，检查日常状态并启用后台任务。"""
         try:
             await self.bot.client.online.wait()
             try:
@@ -117,10 +124,8 @@ class BotRuntime:
             await asyncio.sleep(5)
             self.bot._spawn(self.bot.custom_commands_loop())
             try:
-                await self._run_op("每日流程", lambda: self.run_with_retries(
-                    lambda: self.bot.run_daily("startup"), "启动每日流程"))
-            except OperationBusy:
-                logger.info("启动流程发现已有日常操作")
+                await self.run_with_retries(
+                    partial(self.bot.run_daily, "startup"), "启动日常检查")
             except Exception:
                 logger.exception("启动日常执行失败")
             if self.cfg.get("market_monitor", True):
@@ -179,32 +184,36 @@ class BotRuntime:
 
     # ---------- 调度器（Asia/Shanghai） ----------
 
+    def _schedule_entries(self, date):
+        yield f'{self.cfg.get("daily_hour", 8):02d}:00', "日常检查", self.bot.run_daily
+        for key in DAILY_TASKS:
+            yield (daily_task_time(self.cfg, key), f"计划日常:{key}",
+                   partial(self.bot.run_daily, "scheduled", key=key, scheduled_date=date))
+        yield "22:00", "晚间查漏", self.bot.nightly_check
+        yield self.cfg["dual_time"], "双修", self.bot.run_dual_cultivation
+
     async def _scheduler_loop(self):
-        date = naive_now().date()
-        fired = set()
         previous = naive_now()
+        previous_targets = {}
         while not self._stopped:
             current = naive_now()
             midnight = current.replace(hour=0, minute=0, second=0, microsecond=0)
-            if current.date() != date:
-                date = current.date()
-                fired.clear()
-            dual_hour, dual_minute = map(int, self.cfg["dual_time"].split(":"))
-            schedule = (
-                (self.cfg.get("daily_hour", 8), 0, "每日流程",
-                 self.bot.run_daily),
-                (12, 31, "秘境探索", self._scheduled_explore),
-                (22, 0, "晚间查漏", self.bot.nightly_check),
-                (dual_hour, dual_minute, "双修", self.bot.run_dual_cultivation),
-            )
+            if current.date() != previous.date():
+                self._scheduled_started.clear()
+                self._scheduled_pending.clear()
             next_target = midnight + timedelta(days=1)
-            for hour, minute, name, handler in schedule:
+            for priority, (start, name, handler) in enumerate(self._schedule_entries(current.date())):
+                hour, minute = map(int, start.split(":"))
                 target = midnight.replace(hour=hour, minute=minute)
-                if name in fired:
+                changed = previous_targets.get(name, start) != start
+                previous_targets[name] = start
+                if changed:
+                    self._scheduled_pending.pop(name, None)
+                if name in self._scheduled_started or name in self._scheduled_pending:
                     continue
-                if previous < target <= current:
-                    fired.add(name)
-                    self._scheduled.put_nowait((date, name, handler))
+                if target <= current and (previous < target or changed):
+                    self._scheduled_pending[name] = (target, handler)
+                    self._scheduled.put_nowait((target, priority, name))
                 elif target > current:
                     next_target = min(next_target, target)
             previous = current
@@ -214,30 +223,43 @@ class BotRuntime:
                     self._scheduler_wake.wait(),
                     timeout=max(0.05, (next_target - naive_now()).total_seconds()),
                 )
-                previous = naive_now()
             except TimeoutError:
                 pass
 
     async def _run_scheduled(self):
         while True:
-            date, name, handler = await self._scheduled.get()
-            while active := self._active_operation(name):
+            target, priority, name = await self._scheduled.get()
+            if not self.bot.client.online.is_set():
+                await self.bot.client.online.wait()
+                self._scheduled.put_nowait((target, priority, name))
+                continue
+            pending = self._scheduled_pending.get(name)
+            if pending is None or pending[0] != target or target.date() != naive_now().date():
+                continue
+            if active := self._active_operation(name):
+                # 等待期间保留队列排序，配置更新可插入更早到时的任务。
                 await asyncio.wait({active})
-            if date != naive_now().date():
+                self._scheduled.put_nowait((target, priority, name))
                 continue
             try:
-                task = self._run_op(name, lambda: self.run_with_retries(handler, name))
+                handler = pending[1]
+                task = self._run_op(name, lambda: self.run_with_retries(
+                    partial(self._run_for_date, target.date(), handler), name))
+                self._scheduled_pending.pop(name)
+                self._scheduled_started.add(name)
                 await asyncio.wait({task})
                 if not task.cancelled():
                     task.result()
             except OperationBusy:
-                logger.info("已有操作进行中，跳过计划项 %s", name)
+                await asyncio.sleep(0.1)
+                self._scheduled.put_nowait((target, priority, name))
             except Exception:
                 logger.exception("计划项 %s 重试耗尽", name)
 
-    async def _scheduled_explore(self):
-        if self.cfg.get("task_realm_enabled", True):
-            await self.bot.explore_secret_realm()
+    @staticmethod
+    async def _run_for_date(date, handler):
+        if date == naive_now().date():
+            return await handler()
 
     # ---------- 配置热更新 ----------
 
@@ -248,9 +270,10 @@ class BotRuntime:
                               if f in CONNECTION_FIELDS]
         self.cfg.update({k: v for k, v in new_cfg.items()})
         self.bot.update_injected_config(new_cfg)
-        if "master_qq" in changed and not new_cfg.get("master_qq"):
-            self.bot.set_beichuangong_enabled(False)
-        if {"daily_hour", "dual_time"}.intersection(changed):
+        if {"master_qq", "task_beichuangong_enabled"}.intersection(changed):
+            self.bot.set_beichuangong_enabled(bool(
+                self.cfg.get("master_qq") and self.cfg.get("task_beichuangong_enabled", True)))
+        if ({"daily_hour", "dual_time"} | DAILY_TIME_FIELDS).intersection(changed):
             self._scheduler_wake.set()
         if "task_youlai_enabled" in changed and not new_cfg.get(
                 "task_youlai_enabled", True):
@@ -295,6 +318,7 @@ class BotRuntime:
         self.bot._cooldown_tasks.clear()
         self.bot._clear_captcha_state()
         # Any queued work was selected against the previous character or group.
+        self._scheduled_pending.clear()
         while not self._scheduled.empty():
             self._scheduled.get_nowait()
         self.bot._daily_panel = None
@@ -324,8 +348,8 @@ class BotRuntime:
 
     def _active_operation(self, name: str):
         def is_daily(task_name):
-            return (task_name in {"每日流程", "晚间查漏", "秘境探索"}
-                    or task_name.startswith("单项功能:"))
+            return (task_name in {"日常检查", "晚间查漏"}
+                    or task_name.startswith(("单项功能:", "计划日常:")))
 
         for running_name, task in self._ops.items():
             if (not task.done()
@@ -349,8 +373,8 @@ class BotRuntime:
         return task.exception()
 
     def start_daily(self):
-        return self._run_op("每日流程", lambda: self.run_with_retries(
-            self.bot.run_daily, "手动每日流程"))
+        return self._run_op("日常检查", lambda: self.run_with_retries(
+            self.bot.run_daily, "手动日常检查"))
 
     def nightly_check(self):
         return self._run_op("晚间查漏", lambda: self.run_with_retries(

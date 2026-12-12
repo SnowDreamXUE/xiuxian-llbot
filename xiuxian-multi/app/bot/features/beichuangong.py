@@ -24,9 +24,12 @@ class BeichuangongFeature(Feature):
         result = self.check(context)
         if result.state == FeatureState.READY:
             if await context.bot._beichuangong_go(force=context.manual):
-                return FeatureResult("confirmed", "已收到传功回复")
-            return FeatureResult("failed", "游戏回执未确认传功")
+                return FeatureResult("confirmed", "已在群内提醒师父传功")
+            return FeatureResult("skipped", "传功提醒未开启")
         if result.state == FeatureState.COOLDOWN and result.cooldown_seconds is not None:
-            if result.cooldown_seconds <= timedelta(hours=4).total_seconds():
-                context.bot.schedule_beichuangong(result.cooldown_seconds + 120)
+            if result.cooldown_seconds <= timedelta(hours=12).total_seconds():
+                context.bot.schedule_beichuangong(
+                    context.sampled_at + timedelta(seconds=result.cooldown_seconds))
+            else:
+                context.bot._cancel_cooldown_task(self.key)
         return FeatureResult("skipped", result.evidence)

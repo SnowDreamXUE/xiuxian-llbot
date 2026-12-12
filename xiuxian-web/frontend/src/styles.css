@@ -142,8 +142,8 @@ p { color: var(--muted); }
 .segmented-control .el-radio-button__original-radio:focus-visible + .el-radio-button__inner { outline: 2px solid #8fbed8; outline-offset: 2px; }
 .control-input { max-width: 340px; }
 .secret-field { display: grid; width: min(440px, 100%); gap: 6px; }
-.panel-actions { display: flex; align-items: center; gap: 15px; padding-top: 19px; }
-.panel-actions > span { color: var(--muted); font-size: 11px; }
+.panel-actions { display: flex; align-items: center; justify-content: flex-end; gap: 15px; padding-top: 19px; }
+.panel-actions > span { margin-right: auto; color: var(--muted); font-size: 11px; }
 .primary-button.el-button { min-height: 38px; padding: 0 18px; font-weight: 600; }
 .flow-actions { display: flex; flex-wrap: wrap; gap: 10px; padding-top: 18px; }
 .flow-actions .el-button { min-height: 38px; }
@@ -203,7 +203,6 @@ p { color: var(--muted); }
 .operation-row small { color: #8698a6; font-size: 10px; }
 .operation-badge { padding: 4px 7px; border-radius: 15px; color: #6c8291; background: #e9eff4; font-size: 10px; white-space: nowrap; }
 .runtime-state-line { display: inline-flex; align-items: center; gap: 9px; color: var(--ice-deep); font-size: 11px; white-space: nowrap; }
-.runtime-switches { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; }
 .op-running, .op-queued { color: #806531; background: var(--gold-soft); }
 .op-success { color: var(--ice-deep); background: var(--ice-soft); }
 .op-failed, .op-cancelled { color: var(--cinnabar); background: var(--cinnabar-soft); }
@@ -257,7 +256,7 @@ p { color: var(--muted); }
 .profile-identity strong { color: var(--ink-soft); font-size: 14px; }
 .profile-identity small { color: var(--muted); font-size: 11px; }
 .password-form { max-width: 410px; padding-top: 17px; }
-.password-form .el-button { margin-top: 7px; }
+.password-form .el-button { display: flex; margin: 7px 0 0 auto; }
 .toggle-panel { padding-top: 10px; padding-bottom: 10px; }
 .toggle-panel .field-row { border-bottom: 0; }
 

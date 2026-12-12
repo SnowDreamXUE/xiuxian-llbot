@@ -9,6 +9,20 @@ REALM_TYPES = ("秘境", "秘域")
 DEFAULT_STATES = ("闭关", "宗门闭关")
 NOTIFY_MODES = ("group", "private")
 
+DAILY_TASKS = {
+    "checkin": "签到",
+    "pill": "丹药领取",
+    "bounty": "悬赏令",
+    "sect": "宗门任务",
+    "realm": "秘境/秘域",
+}
+DAILY_TIME_FIELDS = {f"task_{key}_time" for key in DAILY_TASKS}
+
+
+def daily_task_time(cfg: dict, key: str) -> str:
+    return cfg.get(f"task_{key}_time") or f'{cfg.get("daily_hour", 8):02d}:00'
+
+
 # (字段名, 标签, 类型, 默认值, 说明, 是否敏感)
 FIELD_DEFS: list[dict] = [
     {"name": "ws_url", "label": "WebSocket 地址", "type": "str",
@@ -44,23 +58,27 @@ FIELD_DEFS: list[dict] = [
      "default": None, "required": False,
      "desc": "拜师后被传功 @ 对象；空表示关闭传功提醒"},
     {"name": "task_checkin_enabled", "label": "修仙签到", "type": "bool",
-     "default": True, "desc": "每日流程自动执行签到"},
+     "default": True, "desc": "定时执行签到"},
     {"name": "task_pill_enabled", "label": "宗门丹药领取", "type": "bool",
-     "default": True, "desc": "每日流程自动领取宗门丹药"},
+     "default": True, "desc": "定时领取宗门丹药"},
     {"name": "task_sect_enabled", "label": "宗门任务", "type": "bool",
-     "default": True, "desc": "每日流程自动执行宗门任务"},
+     "default": True, "desc": "定时执行宗门任务"},
     {"name": "task_bounty_enabled", "label": "悬赏令", "type": "bool",
-     "default": True, "desc": "每日流程自动执行悬赏令"},
+     "default": True, "desc": "定时执行悬赏令"},
     {"name": "task_realm_enabled", "label": "探索秘境/秘域", "type": "bool",
-     "default": True, "desc": "自动探索入口和每日流程均受此开关控制"},
+     "default": True, "desc": "按设置的开始时间自动探索"},
     {"name": "task_youlai_enabled", "label": "游历感悟", "type": "bool",
      "default": True, "desc": "开启后按日常面板冷却状态执行或安排游历"},
     {"name": "task_farm_enabled", "label": "灵田收取", "type": "bool",
      "default": True, "desc": "开启后按日常面板或成熟推送收取灵田"},
     {"name": "task_beichuangong_enabled", "label": "被传功提醒", "type": "bool",
-     "default": True, "desc": "开启后在配置师父 QQ 时按面板执行传功提醒"},
-    {"name": "daily_hour", "label": "每日流程小时", "type": "int",
-     "default": 8, "min": 0, "max": 23, "desc": "每天该点执行每日流程"},
+     "default": True, "desc": "配置师父 QQ 后，冷却剩余 12 小时以内开始倒计时"},
+    {"name": "daily_hour", "label": "日常检查小时", "type": "int",
+     "default": 8, "min": 0, "max": 23,
+     "desc": "北京时间整点检查日常和冷却，也是各任务留空时的开始时间"},
+    *({"name": f"task_{key}_time", "label": f"{label}开始时间",
+       "type": "time_nullable", "default": None, "desc": "北京时间，留空沿用日常检查时间"}
+      for key, label in DAILY_TASKS.items()),
     {"name": "market_monitor", "label": "坊市监控默认开启", "type": "bool",
      "default": True, "desc": "启动时的坊市监控默认值；运行时可由指令/网页切换"},
     {"name": "bot_auto_start", "label": "Web 启动时自动运行", "type": "bool",
@@ -176,8 +194,10 @@ def validate_field(name: str, value):
                 f"{field['label']} 只能是 {'、'.join(field['choices'])} 或空")
         return text
 
-    if ftype == "time":
+    if ftype in ("time", "time_nullable"):
         text = str(value or "").strip()
+        if ftype == "time_nullable" and (value is None or (isinstance(value, str) and not text)):
+            return None
         if not re.fullmatch(r"([01]\d|2[0-3]):([0-5]\d)", text):
             raise ConfigError(f"{field['label']} 必须是 HH:MM 格式")
         return text

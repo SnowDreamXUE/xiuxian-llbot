@@ -159,7 +159,7 @@ async function cancelOperation(operationId: string) {
         </div>
         <div v-else class="empty-state">连接并读取日常面板后会显示任务状态。</div>
         <div class="flow-actions">
-          <el-button type="primary" :disabled="!status?.online" :loading="busy" @click="run('daily')">运行每日流程</el-button>
+          <el-button type="primary" :disabled="!status?.online" :loading="busy" @click="run('daily')">检查日常</el-button>
           <el-button :disabled="!status?.online" :loading="busy" @click="run('nightly')">晚间查漏</el-button>
           <el-button :disabled="!status?.online" :loading="busy" @click="run('explore')">开始探索</el-button>
           <el-button :disabled="!status?.online" :loading="busy" @click="run('herb')">药材上架</el-button>

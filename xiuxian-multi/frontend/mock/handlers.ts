@@ -233,7 +233,11 @@ function runOperation(account: Account, body: Body) {
   setTimeout(() => {
     if (operation.state !== 'running') return
     if (action === 'feature') account.featuresDone.add(feature)
-    if (action === 'daily') for (const key of FEATURE_KEYS) account.featuresDone.add(key)
+    if (action === 'nightly') {
+      for (const key of ['checkin', 'pill', 'bounty', 'sect', 'realm']) {
+        if (account.config['task_' + key + '_enabled']) account.featuresDone.add(key)
+      }
+    }
     if (isSwitch) account.switches[action] = Boolean(body.enabled)
     operation.state = 'success'
     addEvent(account, 'operation', '完成操作 ' + task)

@@ -80,7 +80,7 @@ function validateMainValue(name: string, value: unknown): string | null {
   }
   if (field.choices && !field.choices.includes(String(value))) return field.label + '选项无效'
   if (field.type.startsWith('qq') && !/^\d{1,16}$/.test(String(value))) return field.label + '格式无效'
-  if (field.type === 'time' && !/^([01]\d|2[0-3]):[0-5]\d$/.test(String(value))) return field.label + '格式无效'
+  if (['time', 'time_nullable'].includes(field.type) && !/^([01]\d|2[0-3]):[0-5]\d$/.test(String(value))) return field.label + '格式无效'
   if (field.name === 'ws_url' && !/^wss?:\/\//.test(String(value))) return 'WebSocket 地址必须以 ws:// 或 wss:// 开头'
   return null
 }
@@ -361,12 +361,12 @@ function finishAction(record: OperationRecord, actor: string, action: string): v
     state.herbListingActive = false
     record.status = 'success'
     record.result = { message: ASYNC_DONE_MESSAGES.herb }
-  } else if (action === 'daily') {
+  } else if (action === 'nightly') {
     for (const key of ['checkin', 'pill', 'sect', 'bounty', 'realm']) {
       if (state.configValues['task_' + key + '_enabled']) state.completedFeatures.add(key)
     }
     record.status = 'success'
-    record.result = { message: ASYNC_DONE_MESSAGES.daily }
+    record.result = { message: ASYNC_DONE_MESSAGES.nightly }
   } else if (action === 'explore') {
     record.status = 'failed'
     record.result = { status: 'failed', message: EXPLORE_FAIL_MESSAGE }

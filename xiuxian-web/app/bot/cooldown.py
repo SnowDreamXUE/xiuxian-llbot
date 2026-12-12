@@ -4,6 +4,8 @@
 import asyncio
 import logging
 from datetime import datetime, timedelta
+
+from ..tz import now
 from .features import (
     BeichuangongFeature,
     FeatureState,
@@ -68,37 +70,44 @@ class CooldownMixin:
         if not master:
             logger.warning("检测到被传功但未配置 master_qq，跳过")
             return False
-        try:
-            r = await self.cmd(f"[CQ:at,qq={int(master)}]")
-        except asyncio.TimeoutError:
-            logger.warning("被传功：@师父 后未收到游戏回复，忽略")
-            return False
-        if any(word in r for word in ("冷却", "时间未到", "还没到")):
-            logger.warning("被传功仍在冷却：%s", r[:80])
-            return False
-        logger.info("被传功 ✔：%s", r[:80])
+        self._cancel_cooldown_task("beichuangong")
+        await self.client.send_group(f"[CQ:at,qq={int(master)}]")
+        logger.info("已在群内提醒师父传功")
         return True
 
-    def schedule_beichuangong(self, delay_seconds: float):
-        """定时执行被传功（冷却低于 4 小时时安排）"""
+    def schedule_beichuangong(self, due: datetime):
+        """以面板采样时间为基准安排一次传功提醒。"""
         self._cancel_cooldown_task("beichuangong")
 
         async def _runner():
             try:
-                await asyncio.sleep(delay_seconds)
+                await asyncio.sleep(max(0, (due - now()).total_seconds()))
+                await self.client.online.wait()
                 async with self.op_lock:
-                    await self._beichuangong_go()
-            except asyncio.CancelledError:
-                raise
+                    if self._cooldown_tasks.get("beichuangong") is asyncio.current_task():
+                        self._cooldown_tasks.pop("beichuangong")
+                        await self._beichuangong_go()
+            except Exception:
+                logger.exception("定时传功提醒失败")
             finally:
                 if (self._cooldown_tasks.get("beichuangong")
                         is asyncio.current_task()):
                     self._cooldown_tasks.pop("beichuangong", None)
-        due = datetime.now() + timedelta(seconds=delay_seconds)
         logger.info("被传功：已安排定时执行，到期 %s", due.strftime("%m-%d %H:%M"))
         task = self._spawn(_runner())
         self._cooldown_tasks["beichuangong"] = task
         return task
+
+    async def refresh_beichuangong(self):
+        """开启传功提醒后立即根据当前面板更新倒计时。"""
+        try:
+            await self.client.online.wait()
+            async with self.op_lock:
+                if self._beichuangong_enabled:
+                    await self.read_daily_panel("beichuangong")
+                    await BeichuangongFeature().execute(self._daily_panel)
+        except Exception:
+            logger.exception("检查传功冷却失败")
 
     def set_beichuangong_enabled(self, enabled: bool) -> str:
         """运行时开关被传功提醒；返回给管理员的状态描述。"""
@@ -109,6 +118,8 @@ class CooldownMixin:
         self._beichuangong_enabled = enabled
         if not enabled:
             self._cancel_cooldown_task("beichuangong")
+        elif changed:
+            self._spawn(self.refresh_beichuangong())
         state = "已开启" if enabled else "已关闭"
         suffix = "" if changed else "（当前已是该状态）"
         logger.info("传功提醒%s", state)
@@ -119,7 +130,8 @@ class CooldownMixin:
         for feature in (BeichuangongFeature(), YoulaiFeature(), FarmFeature()):
             enabled = (self._beichuangong_enabled if feature.key == "beichuangong"
                        else self._task_enabled(feature.key))
-            self._cancel_cooldown_task(feature.key)
+            if feature.key != "beichuangong":
+                self._cancel_cooldown_task(feature.key)
             if enabled and feature.check(context).state in (
                     FeatureState.READY, FeatureState.COOLDOWN):
                 await feature.execute(context)

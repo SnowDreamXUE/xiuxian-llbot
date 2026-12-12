@@ -27,6 +27,10 @@ class BaseMixin:
         # 串行化所有主动操作（每日流程 / 灵田收取 / 定时游历），
         # 避免并发发送指令导致回复串扰；长时任务的纯等待阶段会临时释放它。
         self.op_lock = asyncio.Lock()
+        # 长任务等待结算期间仍独占日常执行权。
+        self._daily_lock = asyncio.Lock()
+        self._daily_command_task: asyncio.Task | None = None
+        self._domain_takeover_task: asyncio.Task | None = None
         # 秘域选区等按钮点击流程：等待回复的原始事件（含 inline_keyboard）
         self._raw_reply_future: asyncio.Future = None
         # 秘域流程跨越 60 分钟等待，op_lock 会临时释放，需独立标志防止重入

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { ElMessage, ElRadioButton, ElRadioGroup } from 'element-plus'
+import { ElMessage, ElRadioButton, ElRadioGroup, ElTimePicker } from 'element-plus'
 import { api, ApiError, errorMessage } from '../api'
 import { formatTime } from '../format'
 import { featureState, useRuntime } from '../stores/runtime'
@@ -32,9 +32,10 @@ const clearSecret = ref(false)
 
 const domains: Record<string, { title: string; summary: string; fields: string[]; features?: string[]; actions?: string[] }> = {
   tasks: {
-    title: '控制日常', summary: '决定每日流程要执行哪些项目，并设置任务完成后的角色状态。',
-    fields: ['task_checkin_enabled', 'task_pill_enabled', 'task_sect_enabled', 'task_bounty_enabled', 'daily_hour', 'default_state'],
-    features: ['checkin', 'pill', 'sect', 'bounty'], actions: ['daily', 'nightly'],
+    title: '控制日常', summary: '各项任务按北京时间排队，前一项结束后再执行。同一时间依次执行签到、丹药领取、悬赏令、宗门任务和探索。',
+    fields: ['task_checkin_enabled', 'task_checkin_time', 'task_pill_enabled', 'task_pill_time',
+      'task_bounty_enabled', 'task_bounty_time', 'task_sect_enabled', 'task_sect_time', 'daily_hour', 'default_state'],
+    features: ['checkin', 'pill', 'bounty', 'sect'], actions: ['daily', 'nightly'],
   },
   cooldown: {
     title: '冷却与传功', summary: '根据「日常」面板的冷却信息安排游历、灵田收取和传功提醒。',
@@ -44,7 +45,7 @@ const domains: Record<string, { title: string; summary: string; fields: string[]
   },
   realm: {
     title: '秘境与秘域', summary: '选择自动探索类型，查看进度，或手动接管一次探索。',
-    fields: ['task_realm_enabled', 'realm_type', 'manual_secret_realm', 'manual_secret_realm_notice'],
+    fields: ['task_realm_enabled', 'task_realm_time', 'realm_type', 'manual_secret_realm', 'manual_secret_realm_notice'],
     features: ['realm'], actions: ['explore'],
   },
   market: {
@@ -169,7 +170,7 @@ function toggleRuntime(value: string | number | boolean) {
 }
 
 function operationLabel(action: string) {
-  return ({ daily: '运行每日流程', nightly: '运行晚间查漏', explore: '开始探索',
+  return ({ daily: '检查日常', nightly: '运行晚间查漏', explore: '开始探索',
     'market-on': '开启坊市监控', 'market-off': '关闭坊市监控',
     'dual-on': '开启双修', 'dual-off': '关闭双修',
     'beichuangong-on': '开启传功提醒', 'beichuangong-off': '关闭传功提醒' } as Record<string, string>)[action] ?? action
@@ -246,6 +247,10 @@ function operationLabel(action: string) {
               <el-input-number v-else-if="['int', 'float'].includes(field.type) && field.name !== 'group_id'"
                                :id="'field-' + field.name" v-model="values[field.name]"
                                :min="field.min" :max="field.max" :controls="false" />
+              <el-time-picker v-else-if="field.type === 'time_nullable'" :id="'field-' + field.name"
+                              v-model="values[field.name]" format="HH:mm" value-format="HH:mm"
+                              :placeholder="String(values.daily_hour ?? 8).padStart(2, '0') + ':00（默认）'"
+                              class="control-input" />
               <el-input v-else :id="'field-' + field.name" v-model="values[field.name]"
                         :inputmode="field.type.startsWith('qq') || field.name === 'group_id' ? 'numeric' : undefined"
                         :type="field.name.includes('password') ? 'password' : 'text'" class="control-input" />
@@ -254,9 +259,9 @@ function operationLabel(action: string) {
         </template>
       </div>
       <div class="panel-actions">
+        <span v-if="domain === 'advanced'">日志路径和保留天数在 Web 服务重启后生效。</span>
         <el-button class="primary-button" type="primary" :disabled="!version || conflict"
                    :loading="busy" @click="save">保存配置</el-button>
-        <span v-if="domain === 'advanced'">日志路径和保留天数在 Web 服务重启后生效。</span>
       </div>
     </section>
 

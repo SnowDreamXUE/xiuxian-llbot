@@ -2,9 +2,10 @@
 """Coordinates enabled daily features from a shared daily panel snapshot."""
 
 import logging
-from datetime import timedelta
+from datetime import date, timedelta
 
 from ..parsers import daily_summary
+from ..services.config_schema import DAILY_TASKS, daily_task_time
 from ..tz import now
 from .features import (
     BeichuangongFeature,
@@ -22,13 +23,10 @@ from .features import (
 
 logger = logging.getLogger("xiuxian")
 
-DAILY_FEATURES = (
-    CheckinFeature(), PillFeature(), SectFeature(), BountyFeature(),
-)
 FEATURES = {
     feature.key: feature for feature in (
-        *DAILY_FEATURES, RealmFeature(), YoulaiFeature(), FarmFeature(),
-        BeichuangongFeature(),
+        CheckinFeature(), PillFeature(), BountyFeature(), SectFeature(),
+        RealmFeature(), YoulaiFeature(), FarmFeature(), BeichuangongFeature(),
     )
 }
 
@@ -74,58 +72,83 @@ class DailyOrchestrator:
 
     def is_complete(self, context: FeatureContext) -> bool:
         return all(
-            feature.check(context).state in (FeatureState.DONE, FeatureState.NOT_APPLICABLE)
-            for feature in (*DAILY_FEATURES, FEATURES["realm"])
-            if context.bot._task_enabled(feature.key)
+            FEATURES[key].check(context).state in (FeatureState.DONE, FeatureState.NOT_APPLICABLE)
+            for key in DAILY_TASKS if context.bot._task_enabled(key)
         )
 
-    async def run(self, bot, source: str):
+    async def run(self, bot, source: str, key: str | None = None,
+                  scheduled_date: date | None = None):
+        current = now()
+        if scheduled_date is not None and scheduled_date != current.date():
+            return {"completed": False, "reason": "计划日期已过"}
+        if key and (not bot._task_enabled(key)
+                    or daily_task_time(bot.cfg, key) > current.strftime("%H:%M")):
+            return {"completed": False, "reason": "任务已关闭或尚未到时"}
+
         await bot.read_daily_panel(source)
         context = bot._daily_panel
+        run_date = scheduled_date or context.sampled_at.date()
+        if source in ("daily", "startup", "nightly"):
+            await bot.handle_cooldown_tasks(context)
         status = context.daily_status
         if status.bounty_in_progress:
             await bot._resume_active_bounty()
         elif status.realm_in_progress:
             await bot._resume_active_secret_realm(status)
         context = bot._daily_panel
-        if (context.daily_status.bounty_in_progress
-                or context.daily_status.realm_in_progress or bot._secret_realm_active):
-            return {"completed": False, "reason": "长任务仍待结算"}
+        if self._long_task_active(context):
+            raise RuntimeError("长任务仍待结算")
 
-        if source == "nightly" and self.is_complete(context):
-            await bot.client.send_group("今日日常任务已全部完成")
+        keys = ()
+        if key:
+            keys = (key,)
+        elif source == "command":
+            keys = DAILY_TASKS
+        elif source == "nightly":
+            keys = sorted(DAILY_TASKS, key=lambda task: daily_task_time(bot.cfg, task))
 
         results = {}
-        for feature in DAILY_FEATURES:
-            if (bot._task_enabled(feature.key)
-                    and feature.check(context).state == FeatureState.READY):
-                result = await feature.execute(context)
-                results[feature.key] = result.status
-                if feature.key in {"sect", "bounty"}:
-                    await bot.read_daily_panel(source)
-                    context = bot._daily_panel
-
-        await bot.handle_cooldown_tasks(context)
-        if {"checkin", "pill"}.intersection(results) and not {"sect", "bounty"}.intersection(results):
+        for task in keys:
+            current = now()
+            if current.date() != run_date:
+                break
+            if not bot._task_enabled(task) or (
+                source != "command" and daily_task_time(bot.cfg, task) > current.strftime("%H:%M")
+            ):
+                continue
+            feature = FEATURES[task]
+            if feature.check(context).state != FeatureState.READY:
+                continue
+            outcome = await feature.execute(context)
             await bot.read_daily_panel(source)
             context = bot._daily_panel
-        realm = FEATURES["realm"]
-        if (bot._task_enabled("realm")
-                and realm.check(context).state == FeatureState.READY):
-            results["realm"] = (await realm.execute(context)).status
-            await bot.read_daily_panel(source)
-            context = bot._daily_panel
+            if self._long_task_active(context):
+                raise RuntimeError(f"{feature.label}仍待结算")
+            confirmed = feature.check(context).state == FeatureState.DONE
+            results[task] = "confirmed" if confirmed else outcome.status
+            if not confirmed:
+                logger.warning("%s执行后日常面板尚未确认完成", feature.label)
+                if key:
+                    raise RuntimeError(f"{feature.label}尚未确认完成")
 
-        complete = self.is_complete(context)
-        await bot._restore_default_state_if_complete("每日流程", context.daily_status)
+        complete = run_date == now().date() and self.is_complete(context)
+        if complete:
+            await bot._restore_default_state_if_complete("日常检查", context.daily_status)
+        if complete and source == "nightly" and now().date() == run_date:
+            await bot.client.send_group("今日任务全部完成")
         logger.info("流程复核：%s", daily_summary(context.daily_status))
         return {"completed": complete, "features": results}
+
+    @staticmethod
+    def _long_task_active(context: FeatureContext) -> bool:
+        return (context.daily_status.bounty_in_progress
+                or context.daily_status.realm_in_progress or context.bot._secret_realm_active)
 
     async def execute_one(self, bot, key: str, source: str = "api") -> FeatureResult:
         feature = FEATURES.get(key)
         if feature is None:
             return FeatureResult("failed", f"未知功能：{key}")
-        async with bot.op_lock:
+        async with bot._daily_lock, bot.op_lock:
             daily_text = await bot.read_daily_panel(source)
             status = bot._daily_panel.daily_status
             if status.bounty_in_progress or status.realm_in_progress or bot._secret_realm_active:

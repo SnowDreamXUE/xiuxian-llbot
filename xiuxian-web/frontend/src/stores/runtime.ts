@@ -57,7 +57,7 @@ export interface OperationRecord {
 const taskNames: Record<string, string> = {
   checkin: '修仙签到', pill: '宗门丹药领取', sect: '宗门任务', bounty: '悬赏令',
   realm: '秘境与秘域', youlai: '游历感悟', farm: '灵田收取', beichuangong: '被传功提醒',
-  'start-bot': '启动机器人', 'stop-bot': '停止机器人', daily: '每日流程',
+  'start-bot': '启动机器人', 'stop-bot': '停止机器人', daily: '检查日常',
   nightly: '晚间查漏', explore: '秘境与秘域', herb: '药材上架',
 }
 

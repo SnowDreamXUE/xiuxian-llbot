@@ -7,6 +7,7 @@ import asyncio
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 
+from . import __version__
 from .db.engine import (DatabaseProcessLock, check_database,
                         acquire_database_process_lock, create_db_engine,
                         make_session_factory)
@@ -50,7 +51,7 @@ async def lifespan(app: FastAPI):
             engine, app.state.session_factory, app.state.config, logs)
         app.state.control = control
         app.state.process_lock = process_lock
-        system_logger.info("xiuxian-multi application started")
+        system_logger.info("修仙多账号控制台版本 %s 启动", __version__)
         lock_monitor = asyncio.create_task(
             _monitor_database_lock(process_lock, control, app, system_logger))
         await control.start_auto_accounts()

@@ -288,22 +288,26 @@ def parse_beichuangong(text: str):
     """被传功行（拜师后替代游历感悟）→ ("ready"|"cooldown"|None, timedelta|None)
     格式示例：
       ⏳ 被传功：22小时7分 后可再被传功
-      ⏳ 被传功 ：44小时58分42秒 后可再被传功
-    行存在但没有剩余时间时视为可被传功。
+      ⏳ [被传功](...) ：44小时58分42秒 后可再被传功
     """
-    m = re.search(r"[✅⏳❌]\s*被传功\s*[：:][^\n]*", text)
+    label = _label_pattern("被传功")
+    m = re.search(rf"([✅⏳❌])[^\S\n]*{label}[^\S\n]*[：:]([^\n]*)", text)
     if not m:
         return None, None
-    line = m.group(0)
+    marker, line = m.groups()
     h = re.search(r"(\d+(?:\.\d+)?)\s*小时", line)
     mi = re.search(r"(\d+)\s*分", line)
-    if h or mi:
+    seconds = re.search(r"(\d+)\s*秒", line)
+    if h or mi or seconds:
         td = timedelta(
             hours=float(h.group(1)) if h else 0,
             minutes=int(mi.group(1)) if mi else 0,
+            seconds=int(seconds.group(1)) if seconds else 0,
         )
         return "cooldown", td
-    return "ready", None
+    if marker == "✅":
+        return "ready", None
+    return None, None
 
 
 def parse_farm(text: str):
