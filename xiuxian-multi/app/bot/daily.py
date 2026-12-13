@@ -38,13 +38,27 @@ class DailyMixin:
         return text
 
     async def run_daily(self, source: str = "daily", *, key: str | None = None,
-                        scheduled_date: date | None = None):
+                        scheduled_date: date | None = None,
+                        daily_context: FeatureContext | None = None,
+                        reuse_daily_context: bool = False):
         async with self._daily_lock:
             takeover = self._domain_takeover_task
             if takeover is not None and not takeover.done():
                 await asyncio.wait({takeover})
             async with self.op_lock:
-                return await orchestrator.run(self, source, key, scheduled_date)
+                if reuse_daily_context:
+                    current = now()
+                    daily_context = self._daily_panel or daily_context
+                    if (daily_context is not None
+                            and (self._daily_panel_error
+                                 or daily_context.sampled_at.date() != current.date()
+                                 or (current - daily_context.sampled_at)
+                                 .total_seconds() > 60)):
+                        daily_context = None
+                else:
+                    daily_context = None
+                return await orchestrator.run(
+                    self, source, key, scheduled_date, daily_context)
 
     async def _run_daily_command(self, user_id):
         try:

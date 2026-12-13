@@ -195,6 +195,8 @@ class BotRuntime:
     async def _scheduler_loop(self):
         previous = naive_now()
         previous_targets = {}
+        # 补入本次启动时今日已到点的任务，具体功能会自行跳过已完成项。
+        first_iteration = True
         while not self._stopped:
             current = naive_now()
             midnight = current.replace(hour=0, minute=0, second=0, microsecond=0)
@@ -202,6 +204,7 @@ class BotRuntime:
                 self._scheduled_started.clear()
                 self._scheduled_pending.clear()
             next_target = midnight + timedelta(days=1)
+            due_daily_tasks = []
             for priority, (start, name, handler) in enumerate(self._schedule_entries(current.date())):
                 hour, minute = map(int, start.split(":"))
                 target = midnight.replace(hour=hour, minute=minute)
@@ -211,11 +214,31 @@ class BotRuntime:
                     self._scheduled_pending.pop(name, None)
                 if name in self._scheduled_started or name in self._scheduled_pending:
                     continue
-                if target <= current and (previous < target or changed):
+                is_due = target <= current and (
+                    first_iteration or previous < target or changed)
+                if first_iteration and name.startswith("计划日常:") and is_due:
+                    due_daily_tasks.append((target, priority, name))
+                    continue
+                if first_iteration and name == "日常检查" and is_due:
+                    # 连接后的启动检查已经完成日常面板校验。
+                    self._scheduled_started.add(name)
+                    continue
+                if is_due:
                     self._scheduled_pending[name] = (target, handler)
                     self._scheduled.put_nowait((target, priority, name))
                 elif target > current:
                     next_target = min(next_target, target)
+            if due_daily_tasks:
+                due_daily_tasks.sort()
+                keys = tuple(name.partition(":")[2]
+                             for _, _, name in due_daily_tasks)
+                target = due_daily_tasks[0][0]
+                priority = due_daily_tasks[0][1]
+                name = "计划日常:启动补跑"
+                handler = partial(
+                    self._run_scheduled_daily_batch, target.date(), keys)
+                self._scheduled_pending[name] = (target, handler)
+                self._scheduled.put_nowait((target, priority, name))
             previous = current
             self._scheduler_wake.clear()
             try:
@@ -225,6 +248,39 @@ class BotRuntime:
                 )
             except TimeoutError:
                 pass
+            first_iteration = False
+
+    async def _run_scheduled_daily_batch(self, scheduled_date, keys):
+        """共用面板状态补跑启动时已到时的日常项。"""
+        daily_context = None
+        reuse_daily_context = True
+        for key in keys:
+            if scheduled_date != naive_now().date():
+                return
+
+            async def run_task():
+                nonlocal daily_context, reuse_daily_context
+                try:
+                    result = await self.bot.run_daily(
+                        "scheduled", key=key, scheduled_date=scheduled_date,
+                        daily_context=daily_context,
+                        reuse_daily_context=reuse_daily_context)
+                    daily_context = self.bot._daily_panel
+                    reuse_daily_context = True
+                    return result
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    daily_context = None
+                    reuse_daily_context = False
+                    raise
+
+            try:
+                await self.run_with_retries(run_task, f"计划日常:{key}")
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("计划日常:%s 重试耗尽", key)
 
     async def _run_scheduled(self):
         while True:

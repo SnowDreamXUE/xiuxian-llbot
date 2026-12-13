@@ -15,6 +15,12 @@ QQ 群聊游戏「小小修仙」的自动挂机机器人项目。
 
 SnowLuma-web 版本的功能在 xiuxian-web 中全部保留（签到、宗门丹药、宗门任务、悬赏令、秘境探索、双修、游历感悟、灵田收取、晚间查漏、验证码处理、坊市监控和药材自动上架，支持 `default_state` 重启恢复），并在此之上继承了带账号登录的网页控制台、MySQL 配置管理、敏感信息加密、配置版本冲突保护和审计日志。
 
+> **提示**：GitHub 的 Release 发布不一定对应最新代码，新功能可能尚未随 Release 打包。建议直接克隆或下载仓库主分支获取最新版本：
+>
+> ```bash
+> git clone https://github.com/SnowDreamXUE/xiaoxiao-llbot.git
+> ```
+
 ## 主要功能
 
 机器人自动化（详见 [xiuxian-web README](xiuxian-web/README.md)）：

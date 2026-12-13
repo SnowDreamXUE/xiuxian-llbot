@@ -78,7 +78,8 @@ class DailyOrchestrator:
         )
 
     async def run(self, bot, source: str, key: str | None = None,
-                  scheduled_date: date | None = None):
+                  scheduled_date: date | None = None,
+                  daily_context: FeatureContext | None = None):
         current = now()
         if scheduled_date is not None and scheduled_date != current.date():
             return {"completed": False, "reason": "计划日期已过"}
@@ -86,8 +87,11 @@ class DailyOrchestrator:
                     or daily_task_time(bot.cfg, key) > current.strftime("%H:%M")):
             return {"completed": False, "reason": "任务已关闭或尚未到时"}
 
-        await bot.read_daily_panel(source)
-        context = bot._daily_panel
+        if daily_context is None:
+            await bot.read_daily_panel(source)
+            context = bot._daily_panel
+        else:
+            context = daily_context
         run_date = scheduled_date or context.sampled_at.date()
         if source in ("daily", "startup", "nightly"):
             await bot.handle_cooldown_tasks(context)
