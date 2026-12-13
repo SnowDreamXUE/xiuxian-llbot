@@ -104,6 +104,8 @@ class DailyOrchestrator:
             raise RuntimeError("长任务仍待结算")
         if resumed is not None:
             await bot._restore_default_state(resumed.label, context.daily_status)
+        elif source == "startup":
+            await bot._restore_default_state("启动检查", context.daily_status)
 
         keys = ()
         if key:
