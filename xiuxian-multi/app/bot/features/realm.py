@@ -19,8 +19,5 @@ class RealmFeature(Feature):
         return CheckResult(FeatureState.UNKNOWN, "未识别探索剩余次数")
 
     async def execute(self, context: FeatureContext) -> FeatureResult:
-        await context.bot._explore_by_type(
-            context.daily_status,
-            context.daily_status.state if context.manual else "",
-        )
+        await context.bot._explore_by_type(context.daily_status)
         return FeatureResult("pending", "探索流程已结束")

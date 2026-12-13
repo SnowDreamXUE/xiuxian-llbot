@@ -5,11 +5,7 @@ import asyncio
 import logging
 from ..llbot import LLBotClient
 from ..captcha import CaptchaAI
-from ..parsers import (
-    DailyStatus,
-    daily_summary,
-    parse_daily,
-)
+from ..parsers import DailyStatus
 from .messaging import CAPTCHA_BLOCK_SECONDS, CAPTCHA_KEYS
 
 logger = logging.getLogger("xiuxian")
@@ -285,40 +281,25 @@ class BaseMixin:
             await self.cmd("宗门出关")
             await self.cmd("宗门闭关")
             return "宗门闭关中"
-        # 空闲中：闭关 → 出关（出关结算回满）
-        await self.cmd("闭关")
-        await self.cmd("出关")
-        return "空闲中"
+        # 空闲中先进入配置的闭关，出关结算回血后再回到闭关。
+        seclusion = str(self.cfg.get("default_state") or "闭关")
+        await self.cmd(seclusion)
+        await self.cmd("宗门出关" if seclusion == "宗门闭关" else "出关")
+        await self.cmd(seclusion)
+        return f"{seclusion}中"
 
-    async def _restore_default_state_if_complete(
-            self, task_name: str, status: DailyStatus = None):
-        """全部完成且空闲时恢复配置的默认状态。"""
-        from .orchestrator import orchestrator
-        if status is None:
-            r = await self.read_daily_panel("settlement")
-            status = parse_daily(r)
-            logger.info("%s结算后复核：%s", task_name, daily_summary(status))
-        else:
-            logger.info("%s已确认日常状态：%s", task_name, daily_summary(status))
-
-        if (self._daily_panel is None
-                or not orchestrator.is_complete(self._daily_panel)
-                or status.bounty_in_progress or status.realm_in_progress
-                or self._secret_realm_active):
-            logger.warning(
-                "%s仍有未完成日常，不恢复默认状态：%s",
-                task_name,
-                daily_summary(status),
-            )
-            return
-        if status.state != "空闲中":
-            logger.info(
-                "%s当前状态为 %s，不执行默认状态恢复",
-                task_name,
-                status.state,
-            )
+    async def _restore_default_state(self, task_name: str, status: DailyStatus):
+        """角色空闲时进入配置的闭关状态，并用指令回执更新状态。"""
+        if (status.state != "空闲中" or status.bounty_in_progress
+                or status.realm_in_progress or self._secret_realm_active):
             return
 
         default_state = str(self.cfg.get("default_state") or "闭关")
-        await self.cmd(default_state)
-        logger.info("%s已恢复默认状态：%s", task_name, default_state)
+        reply = await self.cmd(default_state)
+        if (("闭关入定" in reply and "修炼中" in reply)
+                or f"{default_state}成功" in reply or f"已进入{default_state}" in reply):
+            status.state = f"{default_state}中"
+            logger.info("%s已恢复默认状态：%s", task_name, default_state)
+        else:
+            logger.warning("%s恢复默认状态 %s 未获成功回执：%r",
+                           task_name, default_state, reply[:150])

@@ -47,7 +47,7 @@ FIELD_DEFS: list[dict] = [
      "desc": "group 群聊 @管理员；private 私聊管理员"},
     {"name": "default_state", "label": "默认状态", "type": "enum",
      "default": "闭关", "choices": list(DEFAULT_STATES),
-     "desc": "全部日常完成且空闲时恢复的状态"},
+     "desc": "悬赏令、宗门任务及秘境或秘域探索结束后，空闲时进入的状态"},
     {"name": "realm_type", "label": "自动探索类型", "type": "enum_nullable",
      "default": "秘境", "choices": list(REALM_TYPES),
      "desc": "秘境/秘域共享每日次数；空（NULL）表示不自动探索"},

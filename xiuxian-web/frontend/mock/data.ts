@@ -22,7 +22,7 @@ export const SCHEMA_FIELDS: SchemaField[] = [
   { name: 'bot_qq', label: '小小机器人 QQ', type: 'qq', default: null, apply_mode: 'hot-reload', desc: '用于过滤非小小消息；留空不过滤' },
   { name: 'admin_qq', label: '管理员 QQ', type: 'qq', default: null, apply_mode: 'hot-reload', desc: '验证码/坊市/药材通知接收人；留空则不发通知' },
   { name: 'captcha_notify_mode', label: '验证码通知方式', type: 'enum', default: 'group', choices: ['group', 'private'], apply_mode: 'hot-reload', desc: 'group 群聊 @管理员；private 私聊管理员' },
-  { name: 'default_state', label: '默认状态', type: 'enum', default: '闭关', choices: ['闭关', '宗门闭关'], apply_mode: 'hot-reload', desc: '全部日常完成且空闲时恢复的状态' },
+  { name: 'default_state', label: '默认状态', type: 'enum', default: '闭关', choices: ['闭关', '宗门闭关'], apply_mode: 'hot-reload', desc: '悬赏令、宗门任务及秘境或秘域探索结束后，空闲时进入的状态' },
   { name: 'realm_type', label: '自动探索类型', type: 'enum_nullable', default: '秘境', choices: ['秘境', '秘域'], apply_mode: 'hot-reload', desc: '秘境/秘域共享每日次数；空（NULL）表示不自动探索' },
   { name: 'manual_secret_realm', label: '手动秘域接管', type: 'bool', default: true, apply_mode: 'hot-reload', desc: '接管群内手动「探索秘域」返回的地图面板' },
   { name: 'manual_secret_realm_notice', label: '接管提示', type: 'bool', default: true, apply_mode: 'hot-reload', desc: '接管结果在群内 @ 触发者简短提示' },

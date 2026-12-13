@@ -50,8 +50,7 @@ class RealmMixin:
         """配置的自动探索类型：秘境 / 秘域 / 空字符串（不自动探索）。"""
         return str(self.cfg.get("realm_type") or "").strip()
 
-    async def _explore_by_type(
-            self, status: DailyStatus = None, original_state: str = None):
+    async def _explore_by_type(self, status: DailyStatus):
         """按 realm_type 分发探索流程。"""
         if self._secret_realm_active:
             logger.info("已有探索流程进行中，跳过本次分发")
@@ -59,26 +58,20 @@ class RealmMixin:
         self._secret_realm_active = True
         try:
             if self._realm_type() == "秘域":
-                await self._explore_secret_domain(status, original_state)
+                await self._explore_secret_domain(status)
             else:
-                await self._explore_secret_realm(status, original_state)
+                await self._explore_secret_realm(status)
         finally:
             self._secret_realm_active = False
 
-    async def _explore_secret_realm(
-            self, status: DailyStatus = None, original_state: str = None):
+    async def _explore_secret_realm(self, status: DailyStatus):
         """秘境探索：进入和结算需持有 op_lock，等待结束提醒时临时释放。"""
         if self._realm_type() != "秘境":
             logger.info(
                 "realm_type=%s，跳过秘境探索", self._realm_type() or "未配置")
             return
         logger.info("========== 秘境探索开始 ==========")
-        # 前置：秘境探索需处于非闭关状态，记录原状态用于事后恢复
-        if status is None:
-            r = await self.read_daily_panel("explore")
-            status = parse_daily(r)
-        if original_state is None:
-            original_state = status.state
+        # 秘境探索需先出关。
         if status.state == "闭关中":
             await self.cmd("出关")
         elif status.state == "宗门闭关中":
@@ -89,7 +82,6 @@ class RealmMixin:
         entered, realm_name, minutes = parse_realm_entry(r)
         if not entered:
             logger.warning("未能进入秘境（可能今日已探索）：%s", r[:100])
-            await self._restore_seclusion(original_state)
             return
         if minutes is None:
             minutes = 120.0
@@ -102,7 +94,6 @@ class RealmMixin:
             logger.warning("超时未收到秘境结束提醒，尝试直接结算")
         r = await self.cmd("秘境结算")
         logger.info("秘境结算：%s", r[:100])
-        await self._restore_seclusion(original_state)
 
     # ---------- 秘域探索：按钮点击选区 ----------
 
@@ -309,21 +300,13 @@ class RealmMixin:
         return False
 
     async def _explore_secret_domain(
-            self, status: DailyStatus = None, original_state: str = None,
-            initial_raw: dict = None):
+            self, status: DailyStatus, initial_raw: dict = None):
         """秘域探索：选区/备药用按钮点击，出发与结算用文本指令。
 
         initial_raw 为已接管的小小地图面板，传入时跳过「探索秘域」发送。
         """
         logger.info("========== 秘域探索开始 ==========")
-        # 前置：探索需处于非闭关状态，记录原状态用于事后恢复
-        if status is None:
-            status = parse_daily(await self.read_daily_panel("explore"))
-        if original_state is None:
-            original_state = status.state
-        if initial_raw is not None and status.realm_in_progress:
-            logger.warning("接管面板时秘域已在探索中，放弃本次接管")
-            return False
+        # 秘域探索需先出关。
         if status.state == "闭关中":
             await self.cmd("出关")
         elif status.state == "宗门闭关中":
@@ -344,13 +327,11 @@ class RealmMixin:
             r = await self.cmd("秘域出发")
         except (TimeoutError, asyncio.TimeoutError) as error:
             logger.error("秘域探索中止：%s", error)
-            await self._restore_seclusion(original_state)
             return False
         # 5. 解析进入与探索时长
         entered, domain_name, minutes = parse_secret_domain_entry(r)
         if not entered:
             logger.warning("未能进入秘域（可能今日已探索）：%s", r[:100])
-            await self._restore_seclusion(original_state)
             return False
         if minutes is None:
             minutes = DOMAIN_DEFAULT_MINUTES
@@ -370,7 +351,6 @@ class RealmMixin:
                         m.group(1), m.group(2))
         else:
             logger.info("秘域结算：%s", r[:100])
-        await self._restore_seclusion(original_state)
         return True
 
     async def _run_takeover_domain(self, panel: dict):
@@ -379,7 +359,16 @@ class RealmMixin:
             async with self.op_lock:
                 if not self._secret_realm_active:
                     return
-                ok = await self._explore_secret_domain(initial_raw=panel)
+                await self.read_daily_panel("explore")
+                status = self._daily_panel.daily_status
+                if status.bounty_in_progress or status.realm_in_progress:
+                    logger.warning("接管秘域时已有长任务进行中，放弃本次接管")
+                    self._domain_notice("秘域接管失败，请稍后重试")
+                    return
+                ok = await self._explore_secret_domain(status, initial_raw=panel)
+                await self.read_daily_panel("settlement")
+                self._secret_realm_active = False
+                await self._restore_default_state("秘域", self._daily_panel.daily_status)
             if not ok:
                 self._domain_notice("秘域接管失败，请稍后重试")
         except asyncio.CancelledError:
@@ -418,12 +407,3 @@ class RealmMixin:
         logger.info("%s结算后复核：%s",
                     realm_type, daily_summary(parse_daily(r)))
         return r
-
-    async def _restore_seclusion(self, original_state: str):
-        """按原状态恢复闭关"""
-        if original_state == "闭关中":
-            await self.cmd("闭关")
-            logger.info("已恢复闭关")
-        elif original_state == "宗门闭关中":
-            await self.cmd("宗门闭关")
-            logger.info("已恢复宗门闭关")

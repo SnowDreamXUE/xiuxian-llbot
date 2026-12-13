@@ -29,6 +29,7 @@ FEATURES = {
         RealmFeature(), YoulaiFeature(), FarmFeature(), BeichuangongFeature(),
     )
 }
+TASKS_THAT_RESTORE_SECLUSION = {"bounty", "realm", "sect"}
 
 
 class DailyOrchestrator:
@@ -91,13 +92,18 @@ class DailyOrchestrator:
         if source in ("daily", "startup", "nightly"):
             await bot.handle_cooldown_tasks(context)
         status = context.daily_status
+        resumed = None
         if status.bounty_in_progress:
+            resumed = FEATURES["bounty"]
             await bot._resume_active_bounty()
         elif status.realm_in_progress:
+            resumed = FEATURES["realm"]
             await bot._resume_active_secret_realm(status)
         context = bot._daily_panel
         if self._long_task_active(context):
             raise RuntimeError("长任务仍待结算")
+        if resumed is not None:
+            await bot._restore_default_state(resumed.label, context.daily_status)
 
         keys = ()
         if key:
@@ -117,7 +123,12 @@ class DailyOrchestrator:
             ):
                 continue
             feature = FEATURES[task]
-            if feature.check(context).state != FeatureState.READY:
+            state = feature.check(context).state
+            if state != FeatureState.READY:
+                # 定时任务重试时，任务可能已经完成，只剩闭关待恢复。
+                if (state == FeatureState.DONE and key in TASKS_THAT_RESTORE_SECLUSION
+                        and feature is not resumed):
+                    await bot._restore_default_state(feature.label, context.daily_status)
                 continue
             outcome = await feature.execute(context)
             await bot.read_daily_panel(source)
@@ -126,14 +137,14 @@ class DailyOrchestrator:
                 raise RuntimeError(f"{feature.label}仍待结算")
             confirmed = feature.check(context).state == FeatureState.DONE
             results[task] = "confirmed" if confirmed else outcome.status
+            if task in TASKS_THAT_RESTORE_SECLUSION:
+                await bot._restore_default_state(feature.label, context.daily_status)
             if not confirmed:
                 logger.warning("%s执行后日常面板尚未确认完成", feature.label)
                 if key:
                     raise RuntimeError(f"{feature.label}尚未确认完成")
 
         complete = run_date == now().date() and self.is_complete(context)
-        if complete:
-            await bot._restore_default_state_if_complete("日常检查", context.daily_status)
         if complete and source == "nightly" and now().date() == run_date:
             await bot.client.send_group("今日任务全部完成")
         logger.info("流程复核：%s", daily_summary(context.daily_status))
@@ -163,6 +174,8 @@ class DailyOrchestrator:
             if key in {"checkin", "pill", "sect", "bounty", "realm"}:
                 await bot.read_daily_panel(source)
                 refreshed = feature.check(bot._daily_panel)
+                if key in TASKS_THAT_RESTORE_SECLUSION:
+                    await bot._restore_default_state(feature.label, bot._daily_panel.daily_status)
                 if refreshed.state == FeatureState.DONE:
                     return FeatureResult("confirmed", "日常面板已确认完成")
                 if outcome.status == "pending":
