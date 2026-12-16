@@ -137,6 +137,10 @@ class DailyOrchestrator:
                     await bot._restore_default_state(feature.label, context.daily_status)
                 continue
             outcome = await feature.execute(context)
+            if outcome.status == "confirmed":
+                # 回执已明确成功（如签到），无需再发「日常」复核。
+                results[task] = "confirmed"
+                continue
             await bot.read_daily_panel(source)
             context = bot._daily_panel
             if self._long_task_active(context):
@@ -177,6 +181,9 @@ class DailyOrchestrator:
             if result.state != FeatureState.READY:
                 return FeatureResult("skipped", result.evidence or result.state.value)
             outcome = await feature.execute(context)
+            if outcome.status == "confirmed":
+                # 回执已明确成功，无需再发「日常」复核。
+                return outcome
             if key in {"checkin", "pill", "sect", "bounty", "realm"}:
                 await bot.read_daily_panel(source)
                 refreshed = feature.check(bot._daily_panel)
