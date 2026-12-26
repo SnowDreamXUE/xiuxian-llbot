@@ -4,7 +4,7 @@
 
 ## 空库安装
 
-1. 为本项目配置 MySQL 用户，权限限定到计划使用的库，例如 `xiuxian_multi`。当该库尚不存在时，`migrate` 需要创建库的权限。也可由数据库管理员预建空库，此时应用只需要该库内的权限。初始化会建表、索引和身份保护触发器，启用了 MySQL binlog 时请由数据库管理员按服务器策略处理触发器创建权限。
+1. 为本项目配置 MySQL 用户，权限限定到计划使用的库，例如 `xiuxian_multi`。当该库尚不存在时，`migrate` 需要创建库的权限。也可由数据库管理员预建空库，此时应用只需要该库内的权限。初始化会建表、索引和身份保护触发器，启用了 MySQL binlog 时触发器创建权限的处理方式见下文「宝塔面板部署问题排查」。
 2. 复制 `.env.example` 为 `.env`，配置 `DB_HOST`、`DB_PORT`、`DB_NAME`、`DB_USER` 和 `DB_PASSWORD`。分别为两个项目保管独立的数据库凭据和 `APP_SECRET_KEY`。本项目的密钥至少 32 字符，可用 `openssl rand -hex 32` 生成。
 3. 安装依赖，使用同一个命令完成建库和 schema 初始化，再创建第一个管理员。
 
@@ -32,6 +32,46 @@ npm --prefix frontend run build
 | 站点示例 | `xiuxian.example.com` | `xiuxian-multi.example.com` |
 | 数据库与账户 | 沿用旧配置 | 独立库 `xiuxian_multi` 和专用 MySQL 用户 |
 | 加密密钥 | 原环境密钥 | 单独生成的 `APP_SECRET_KEY` |
+
+## 宝塔面板部署问题排查
+
+以下问题在通过宝塔面板部署时较常出现，按部署顺序排列。
+
+**依赖安装失败或版本约束符号丢失**：宝塔「安装依赖包」的批量安装功能无法正确处理 `>=`、`<` 等版本约束符号，应将该栏留空，改在虚拟环境中手动安装。虚拟环境路径可在面板的「环境管理」中查看（宝塔的历史目录名拼写为 `pyporject_evn`，以面板显示为准）：
+
+```sh
+source /www/server/python_project/btppyprojectenv.sh xiuxian-multi
+pip install -r requirements.txt
+```
+
+**启动命令报 `import: command not found` 一类错误**：宝塔「命令行启动」会把启动命令交给 Shell 执行。启动命令建议直接填 `python run.py`；若只填文件名 `run.py`，则要求入口文件带 `#!/usr/bin/env python3` shebang 且为 LF 换行，否则 Shell 会把 Python 代码当作脚本逐行执行。Windows 编辑过的文件需确认换行符已转换为 LF。
+
+**migrate 报 1419（You do not have the SUPER privilege）**：MySQL 开启 binlog 时，普通账号默认不能创建触发器。由数据库管理员用 root 执行：
+
+```sql
+SET GLOBAL log_bin_trust_function_creators = 1;
+```
+
+该设置在 MySQL 重启后失效；需要持久生效可写入 `/etc/my.cnf` 的 `[mysqld]` 段。不建议给应用账号授予 SUPER 权限。
+
+**重跑 migrate 报 1050（Table already exists）**：迁移中断后，已执行的建表语句会残留——MySQL 的 DDL 不支持事务回滚，且迁移版本号在脚本末尾才写入，重跑会从第一条语句开始重复执行。库中无业务数据时，最干净的恢复方式是删库重建后重新 migrate：
+
+```sql
+DROP DATABASE xiuxian_multi;
+CREATE DATABASE xiuxian_multi DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+```
+
+宝塔创建的库级用户授权不受删库影响，无需重新授权。
+
+**bootstrap 在脚本中执行报 EOFError**：未配置 `BOOTSTRAP_ADMIN_USERNAME` 和 `BOOTSTRAP_ADMIN_PASSWORD` 时，`bootstrap` 会交互式询问输入，非交互环境（脚本、面板任务）会因读到 EOF 失败。需要无人值守初始化时先在 `.env` 配置这两项（临时密码至少 8 位），初始化完成后建议将其从 `.env` 移除。
+
+**登录报「CSRF 校验失败」**：`ENVIRONMENT=production` 下登录及 CSRF cookie 带 `Secure` 属性，浏览器只在 HTTPS 连接中保存这类 cookie。通过纯 HTTP 访问（包括 `http://IP:端口` 直连）时 cookie 无法落盘，登录必然失败。解决方式按优先级：
+
+1. 配置 HTTPS 反向代理后通过 `https://域名` 访问；
+2. 无备案域名时，用自签证书走 `https://IP:端口` 访问（浏览器提示证书不受信任，选择继续访问），可在 uvicorn 上直接挂载证书，或用宝塔站点反向代理到 `127.0.0.1:8810` 后在站点上部署证书；
+3. 仅临时验证链路时改用 `ENVIRONMENT=development`，验证完成后改回 production。
+
+**端口无法访问**：除宝塔系统防火墙外，阿里云等云主机的安全组需单独放行对应 TCP 端口，两处都要检查。
 
 ## 建用户和挂机档案
 
