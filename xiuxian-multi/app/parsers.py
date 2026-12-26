@@ -18,6 +18,8 @@ class DailyStatus:
     realm_total: int = 0         # 探索秘境/秘域每日总次数
     bounty_in_progress: bool = False  # 当前正在进行悬赏令
     realm_in_progress: bool = False   # 当前正在探索秘境
+    dual_left: int = -1               # 双修剩余次数（-1 未识别）
+    bond_dual_left: int = -1          # 羁绊双修剩余次数（-1 未识别）
     daily_complete: bool = False
 
 
@@ -146,6 +148,18 @@ def parse_daily(text: str) -> DailyStatus:
         st.realm_done = True
     st.bounty_in_progress = st.state.startswith("悬赏令")
     st.realm_in_progress = st.state.startswith(("探索秘境", "探索秘域"))
+
+    # 双修与羁绊双修剩余次数（「羁绊双修」包含「双修」子串，用可选前缀分组区分）
+    dual_pattern = (
+        rf"(?P<bond>羁绊)?{_label_pattern('双修')}"
+        rf"\s*[：:][^\n]*?剩\s*(?P<left>\d+)\s*/\s*\d+"
+    )
+    for m in re.finditer(dual_pattern, text):
+        if m.group("bond"):
+            st.bond_dual_left = int(m.group("left"))
+        else:
+            st.dual_left = int(m.group("left"))
+
     st.daily_complete = (
         st.signed
         and st.pill_done

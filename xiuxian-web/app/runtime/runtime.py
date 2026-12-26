@@ -224,6 +224,9 @@ class BotRuntime:
                     # 连接后的启动检查已经完成日常面板校验。
                     self._scheduled_started.add(name)
                     continue
+                if first_iteration and name == "双修" and is_due:
+                    # 重启补跑：复用启动日常检查的面板，次数耗尽则跳过。
+                    handler = self._run_startup_dual
                 if is_due:
                     self._scheduled_pending[name] = (target, handler)
                     self._scheduled.put_nowait((target, priority, name))
@@ -282,6 +285,36 @@ class BotRuntime:
                 raise
             except Exception:
                 logger.exception("计划日常:%s 重试耗尽", key)
+
+    async def _run_startup_dual(self):
+        """重启补跑双修：复用启动日常检查的面板，不额外发送「日常」。
+
+        双修与羁绊双修剩余次数均为 0 时跳过；面板不可用或未识别时按原逻辑执行。
+        """
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 120  # 等待启动日常检查产出面板
+        while True:
+            context = self.bot._daily_panel
+            if (context is not None and not self.bot._daily_panel_error
+                    and context.sampled_at.date() == naive_now().date()):
+                break
+            if loop.time() >= deadline:
+                context = None
+                break
+            await asyncio.sleep(2)
+        async with self.bot.op_lock:
+            context = self.bot._daily_panel  # 启动检查结束后复核一次
+            if (context is not None and not self.bot._daily_panel_error
+                    and context.sampled_at.date() == naive_now().date()):
+                status = context.daily_status
+                if status.dual_left == 0 and status.bond_dual_left == 0:
+                    logger.info("双修与羁绊双修次数均已用尽，跳过重启补跑双修")
+                    return
+                logger.info("启动面板：双修剩=%s 羁绊双修剩=%s，执行双修",
+                            status.dual_left, status.bond_dual_left)
+            else:
+                logger.warning("启动日常面板不可用，按原逻辑执行重启补跑双修")
+            await self.bot.run_dual_cultivation()
 
     async def _run_scheduled(self):
         while True:
