@@ -64,6 +64,13 @@ class LogCatch:
             await asyncio.to_thread(
                 self.captcha_store.save, challenge, event, captured_at
             )
+        elif "请点击图中第" in str(event.get("raw_message") or ""):
+            logger.warning(
+                "疑似验证码消息但解析失败，message 格式不支持："
+                "message_id=%s message 类型=%s",
+                event.get("message_id", "-"),
+                type(event.get("message")).__name__,
+            )
 
     async def run(self):
         await self.client.run()

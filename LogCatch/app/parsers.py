@@ -68,7 +68,7 @@ def extract_captcha(event: dict):
         data = segment.get("data") or {}
         if segment.get("type") == "markdown":
             markdown = str(data.get("content") or "")
-        elif segment.get("type") == "inline_keyboard":
+        elif segment.get("type") in ("keyboard", "inline_keyboard"):
             keyboard = data
     if not markdown or not isinstance(keyboard, dict):
         return None
@@ -83,8 +83,15 @@ def extract_captcha(event: dict):
         if not isinstance(row, dict):
             continue
         for button in row.get("buttons") or []:
-            if isinstance(button, dict) and button.get("label") is not None:
-                options.append(str(button["label"]))
+            if not isinstance(button, dict):
+                continue
+            # 兼容 LLBot 直接挂 label 与 QQ 官方嵌套 render_data.label 两种结构
+            render = button.get("render_data") or button
+            label = render.get("label")
+            if label is None and isinstance(render.get("visited_label"), dict):
+                label = render["visited_label"].get("label")
+            if label is not None:
+                options.append(str(label))
     if not options:
         return None
 
