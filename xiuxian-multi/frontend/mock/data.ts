@@ -29,6 +29,7 @@ export const SCHEMA_FIELDS: SchemaField[] = [
   { name: 'task_checkin_enabled', label: '修仙签到', type: 'bool', default: true, apply_mode: 'hot-reload', desc: '定时执行签到' },
   { name: 'task_pill_enabled', label: '宗门丹药领取', type: 'bool', default: true, apply_mode: 'hot-reload', desc: '定时领取宗门丹药' },
   { name: 'task_sect_enabled', label: '宗门任务', type: 'bool', default: true, apply_mode: 'hot-reload', desc: '定时执行宗门任务' },
+  { name: 'sect_task_mode', label: '宗门任务模式', type: 'enum', default: '除魔令+宗门密令', choices: ['仅除魔令', '除魔令+宗门密令', '全部任务'], apply_mode: 'hot-reload', desc: '仅除魔令：只执行除魔令；除魔令+宗门密令：与旧版一致；全部任务：刷出什么做什么' },
   { name: 'task_bounty_enabled', label: '悬赏令', type: 'bool', default: true, apply_mode: 'hot-reload', desc: '定时执行悬赏令' },
   { name: 'task_realm_enabled', label: '探索秘境/秘域', type: 'bool', default: true, apply_mode: 'hot-reload', desc: '按设置的开始时间自动探索' },
   { name: 'task_youlai_enabled', label: '游历感悟', type: 'bool', default: true, apply_mode: 'hot-reload', desc: '开启后按日常面板冷却状态执行或安排游历' },

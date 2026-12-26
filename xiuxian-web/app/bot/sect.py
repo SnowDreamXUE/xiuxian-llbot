@@ -49,6 +49,14 @@ class SectMixin:
 
     async def do_sect_tasks(self, st: DailyStatus):
         state = st.state
+        mode = str(self.cfg.get("sect_task_mode") or "除魔令+宗门密令")
+        if mode == "仅除魔令":
+            allowed = ("除魔令",)
+        elif mode == "全部任务":
+            allowed = None  # None 表示刷出什么做什么
+        else:
+            allowed = ("除魔令", "宗门密令")
+        logger.info("宗门任务模式：%s", mode)
         for i in range(st.sect_left):
             logger.info("—— 宗门任务 第 %d/%d 轮 ——", i + 1, st.sect_left)
             r = await self.cmd("宗门任务接取")
@@ -62,7 +70,7 @@ class SectMixin:
                     logger.warning("无法识别任务详情，原样记录：%s", r[:100])
                     r = await self.refresh_task()
                     continue
-                if task not in ("除魔令", "宗门密令"):
+                if allowed is not None and task not in allowed:
                     logger.info("刷出「%s」，刷新跳过", task)
                     r = await self.refresh_task()
                     continue

@@ -36,7 +36,7 @@ const domains: Record<string, { title: string; summary: string; fields: string[]
   tasks: {
     title: '控制日常', summary: '各项任务按北京时间排队，前一项结束后再执行。同一时间依次执行签到、丹药领取、悬赏令、宗门任务和探索。',
     fields: ['task_checkin_enabled', 'task_checkin_time', 'task_pill_enabled', 'task_pill_time',
-      'task_bounty_enabled', 'task_bounty_time', 'task_sect_enabled', 'task_sect_time', 'daily_hour', 'default_state'],
+      'task_bounty_enabled', 'task_bounty_time', 'task_sect_enabled', 'sect_task_mode', 'task_sect_time', 'daily_hour', 'default_state'],
     features: ['checkin', 'pill', 'bounty', 'sect'], actions: ['daily', 'nightly'],
   },
   cooldown: {

@@ -30,6 +30,7 @@ HOT_RELOAD_FIELDS = (
     *DAILY_TIME_FIELDS,
     "default_state", "realm_type", "master_qq", "daily_hour",
     "task_checkin_enabled", "task_pill_enabled", "task_sect_enabled",
+    "sect_task_mode",
     "task_bounty_enabled", "task_realm_enabled", "task_youlai_enabled",
     "task_farm_enabled", "task_beichuangong_enabled",
     "dual_cultivation", "dual_time", "send_interval", "api_timeout",

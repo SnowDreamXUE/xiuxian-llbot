@@ -7,6 +7,7 @@ from urllib.parse import parse_qsl, urlsplit
 CUSTOM_TIME_RE = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
 
 REALM_TYPES = ("秘境", "秘域")
+SECT_TASK_MODES = ("仅除魔令", "除魔令+宗门密令", "全部任务")
 DEFAULT_STATES = ("闭关", "宗门闭关")
 NOTIFY_MODES = ("group", "private")
 
@@ -64,6 +65,9 @@ FIELD_DEFS: list[dict] = [
      "default": True, "desc": "定时领取宗门丹药"},
     {"name": "task_sect_enabled", "label": "宗门任务", "type": "bool",
      "default": True, "desc": "定时执行宗门任务"},
+    {"name": "sect_task_mode", "label": "宗门任务模式", "type": "enum",
+     "default": "除魔令+宗门密令", "choices": list(SECT_TASK_MODES),
+     "desc": "仅除魔令：只执行除魔令；除魔令+宗门密令：与旧版一致；全部任务：刷出什么做什么"},
     {"name": "task_bounty_enabled", "label": "悬赏令", "type": "bool",
      "default": True, "desc": "定时执行悬赏令"},
     {"name": "task_realm_enabled", "label": "探索秘境/秘域", "type": "bool",
