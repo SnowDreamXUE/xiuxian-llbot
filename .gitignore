@@ -28,3 +28,6 @@
 test/
 Thumbs.db
 Desktop.ini
+
+# Local agent instructions, not pushed to remote
+AGENTS.md
