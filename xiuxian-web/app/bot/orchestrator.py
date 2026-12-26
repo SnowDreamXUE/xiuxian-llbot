@@ -30,6 +30,13 @@ FEATURES = {
     )
 }
 TASKS_THAT_RESTORE_SECLUSION = {"bounty", "realm", "sect"}
+SOURCE_LABELS = {
+    "startup": "启动检查",
+    "daily": "日常检查",
+    "scheduled": "计划日常",
+    "nightly": "晚间查漏",
+    "command": "群指令补做",
+}
 
 
 class DailyOrchestrator:
@@ -157,7 +164,10 @@ class DailyOrchestrator:
         complete = run_date == now().date() and self.is_complete(context)
         if complete and source == "nightly" and now().date() == run_date:
             await bot.client.send_group("今日任务全部完成")
-        logger.info("流程复核：%s", daily_summary(context.daily_status))
+        tag = SOURCE_LABELS.get(source, source)
+        if key:
+            tag = f"{tag}·{FEATURES[key].label}"
+        logger.info("流程复核[%s]：%s", tag, daily_summary(context.daily_status))
         return {"completed": complete, "features": results}
 
     @staticmethod
