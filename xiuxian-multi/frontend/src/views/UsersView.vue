@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { api, errorMessage } from '../api'
@@ -30,10 +30,9 @@ const error = ref('')
 const dialog = ref(false)
 const formError = ref('')
 const form = reactive({
-  username: '', password: '', role: 'owner' as 'admin' | 'owner',
+  username: '', password: '',
   bot_name: '', login_qq: '', ws_url: '', access_token: '', group_id: '',
 })
-const ownerForm = computed(() => form.role === 'owner')
 
 onMounted(load)
 
@@ -53,7 +52,7 @@ async function load() {
 function resetForm() {
   formError.value = ''
   Object.assign(form, {
-    username: '', password: '', role: 'owner', bot_name: '', login_qq: '',
+    username: '', password: '', bot_name: '', login_qq: '',
     ws_url: '', access_token: '', group_id: '',
   })
 }
@@ -62,31 +61,28 @@ async function create() {
   if (busy.value) return
   formError.value = ''
   if (!form.username.trim() || form.password.length < 8
-      || (ownerForm.value && (!form.bot_name.trim() || !form.login_qq.trim()
-        || !form.ws_url.trim() || !form.group_id.trim()))) {
+      || !form.bot_name.trim() || !form.login_qq.trim()
+      || !form.ws_url.trim() || !form.group_id.trim()) {
     formError.value = '请填写必填项目，临时密码至少 8 位。'
     return
   }
   busy.value = true
   error.value = ''
-  const creatingOwner = ownerForm.value
   try {
     const body: Record<string, unknown> = {
-      username: form.username.trim(), password: form.password, role: form.role,
-    }
-    if (ownerForm.value) {
-      body.bot_name = form.bot_name.trim()
-      body.login_qq = form.login_qq.trim()
-      body.initial_config = {
+      username: form.username.trim(), password: form.password, role: 'owner',
+      bot_name: form.bot_name.trim(),
+      login_qq: form.login_qq.trim(),
+      initial_config: {
         ws_url: form.ws_url.trim(), group_id: form.group_id.trim(),
         ...(form.access_token ? { access_token: form.access_token } : {}),
-      }
+      },
     }
     const result = await api<{ user: UserRow; account: UserRow['account'] }>(
       '/api/admin/users', 'POST', body)
     dialog.value = false
     resetForm()
-    ElMessage.success(creatingOwner ? 'Owner 与挂机档案已创建' : '管理员已创建')
+    ElMessage.success('Owner 与挂机档案已创建')
     await load()
     if (result.account) await router.push(`/accounts/${result.account.id}`)
   } catch (cause) {
@@ -240,9 +236,11 @@ async function runAction(action: () => Promise<unknown>, successMessage: string)
         <el-table-column label="操作" min-width="270">
           <template #default="{ row }">
             <div class="table-actions">
-              <el-button link @click="setUserActive(row)">{{ row.is_active ? '停用用户' : '启用用户' }}</el-button>
-              <el-button link @click="resetPassword(row)">重置密码</el-button>
-              <el-button link @click="revokeSessions(row)">撤销会话</el-button>
+              <template v-if="row.role === 'owner'">
+                <el-button link @click="setUserActive(row)">{{ row.is_active ? '停用用户' : '启用用户' }}</el-button>
+                <el-button link @click="resetPassword(row)">重置密码</el-button>
+                <el-button link @click="revokeSessions(row)">撤销会话</el-button>
+              </template>
               <template v-if="row.account">
                 <el-button link @click="renameAccount(row)">改档案名</el-button>
                 <el-button link @click="setAccountEnabled(row)">
@@ -259,35 +257,27 @@ async function runAction(action: () => Promise<unknown>, successMessage: string)
     <el-dialog v-model="dialog" title="创建用户" width="min(580px, 94vw)" @closed="resetForm">
       <p v-if="formError" class="notice notice-error" role="alert">{{ formError }}</p>
       <el-form class="dialog-form-grid" label-position="top" @submit.prevent="create">
-        <el-form-item label="角色">
-          <el-select v-model="form.role">
-            <el-option label="Owner 与挂机号" value="owner" />
-            <el-option label="管理员" value="admin" />
-          </el-select>
-        </el-form-item>
         <el-form-item label="Web 用户名">
           <el-input v-model="form.username" autocomplete="off" />
         </el-form-item>
         <el-form-item label="临时密码">
           <el-input v-model="form.password" type="password" show-password autocomplete="new-password" />
         </el-form-item>
-        <template v-if="ownerForm">
-          <el-form-item label="挂机号名称">
-            <el-input v-model="form.bot_name" />
-          </el-form-item>
-          <el-form-item label="绑定 QQ">
-            <el-input v-model="form.login_qq" inputmode="numeric" />
-          </el-form-item>
-          <el-form-item label="OneBot WebSocket 地址">
-            <el-input v-model="form.ws_url" placeholder="ws://127.0.0.1:6700" />
-          </el-form-item>
-          <el-form-item label="OneBot Token（可选）">
-            <el-input v-model="form.access_token" type="password" show-password autocomplete="new-password" />
-          </el-form-item>
-          <el-form-item label="目标群号">
-            <el-input v-model="form.group_id" inputmode="numeric" />
-          </el-form-item>
-        </template>
+        <el-form-item label="挂机号名称">
+          <el-input v-model="form.bot_name" />
+        </el-form-item>
+        <el-form-item label="绑定 QQ">
+          <el-input v-model="form.login_qq" inputmode="numeric" />
+        </el-form-item>
+        <el-form-item label="OneBot WebSocket 地址">
+          <el-input v-model="form.ws_url" placeholder="ws://127.0.0.1:6700" />
+        </el-form-item>
+        <el-form-item label="OneBot Token（可选）">
+          <el-input v-model="form.access_token" type="password" show-password autocomplete="new-password" />
+        </el-form-item>
+        <el-form-item label="目标群号">
+          <el-input v-model="form.group_id" inputmode="numeric" />
+        </el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="dialog = false">取消</el-button>

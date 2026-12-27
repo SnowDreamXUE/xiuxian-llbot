@@ -75,7 +75,7 @@ CREATE DATABASE xiuxian_multi DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unic
 
 ## 建用户和挂机档案
 
-1. 管理员登录后进入「用户与挂机号」。创建管理员只需填写 Web 用户名与临时密码。创建 Owner 时还须填写档案名称、挂机 QQ、对应 LLBot 正向 WebSocket 地址、目标群号，以及端点配置所需的 access token。一个 Owner 绑定一个档案，挂机 QQ 创建后只读。
+1. 唯一管理员登录后进入「用户与挂机号」创建 Owner，并填写档案名称、挂机 QQ、对应 LLBot 正向 WebSocket 地址、目标群号，以及端点配置所需的 access token。管理员只能通过首次 `bootstrap` 创建，不能在控制台创建第二个管理员。一个 Owner 绑定一个档案，挂机 QQ 创建后只读。
 2. Owner 登录后先改临时密码，随后进入自己的挂机档案，在连接、任务、名单、高级设置和验证码页面填写该档案的配置。
 3. 在对应 QQ 的 LLBot 实例启用 OneBot 11 正向 WebSocket，消息格式选「数组」。访问令牌填写在专用字段中。需要接收 QQ 群消息的原生键盘并调用回调按钮时，在同一实例安装并启用 OneBotButtonBridge。 [OneBotButtonBridge 安装说明](../OneBotButtonBridge/README.md)
 4. 从总览手动启动档案，核对 Web 记录中 `get_login_info` 校验出的 QQ、目标群和按钮操作回执。完成核验后可由管理员在用户管理中打开自动启动。连接显示实际 QQ 不匹配时，核对 LLBot 登录身份和端点路由。确需换挂机 QQ 时重新建档。
@@ -84,7 +84,7 @@ CREATE DATABASE xiuxian_multi DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unic
 
 ## 验证码 AI
 
-管理员在「系统设置」保存允许的 HTTPS 服务域名，再按需维护系统默认 provider。域名名单填写主机名，每行一个。Owner 在「验证码与 AI」选择系统默认或账号自有来源，并可设置超时、置信度和按钮 action。新档案的 AI 初始关闭，开启前要有可用 provider。若清空系统默认列表，使用该来源的档案会转人工处理。修改 provider 名称或 endpoint 时需重新输入 key。网页读取时仅展示凭据是否已设置。
+管理员可按需维护系统默认 provider。Owner 在「验证码与 AI」选择系统默认或账号自有来源，并可设置超时、置信度和按钮 action。新档案的 AI 初始关闭，开启前要有可用 provider。Owner 配置自有 provider 不需要管理员维护域名名单，服务地址仍须使用 HTTPS，且不能指向本地或私有网络。若清空系统默认列表，使用该来源的档案会转人工处理。修改 provider 名称或 endpoint 时需重新输入 key。网页读取时仅展示凭据是否已设置。
 
 部署网络还应限制 AI 请求的实际目的地。通过出口策略只放行批准的 HTTPS 服务，并拦截回环、私网和云 metadata 目标。MySQL 和实际使用的 LLBot 端点单独按部署拓扑放行。
 
@@ -93,7 +93,7 @@ CREATE DATABASE xiuxian_multi DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unic
 - 每个档案默认写入 `logs/xiuxian-multi/bots/{account_id}.log`，系统日志为 `logs/xiuxian-multi/system/system.log`。管理员在日志页可看全体 Bot 日志、按挂机 QQ 筛选、进入单档案日志及切换到系统日志。Owner 只能读取本档案。
 - 管理员在「系统设置」查看磁盘占用、待写入、丢弃和失败计数，调整日志根路径、轮转上限、份数、保留天数和总空间上限。路径及轮转保留规则随 Web 重启生效，轮转归档使用 gzip。Bot 日志文件在所填 Bot 根目录的 `bots/` 子目录中。Owner 的 debug 设置对自身档案热生效。
 - 站点返回 502 时，从部署主机检查 `/api/health` 和反向代理目标。登录循环时检查浏览器是否通过 HTTPS 访问生产站点。启动报产品标记或 schema 错误时，核对库名并在停服状态运行 `migrate` 和 `check-db`。出现进程锁冲突时检查是否已有同库 Web 进程。
-- 账号离线时检查 WebSocket 地址、令牌、绑定 QQ 和该档案日志。验证码来源不可用时检查 provider 是否启用，域名是否已批准，并按页面状态转人工处理。日志写入失败或丢弃计数持续上升时检查目录权限、剩余磁盘空间和 MySQL。
+- 账号离线时检查 WebSocket 地址、令牌、绑定 QQ 和该档案日志。验证码来源不可用时检查 provider 是否启用，并按页面状态转人工处理。日志写入失败或丢弃计数持续上升时检查目录权限、剩余磁盘空间和 MySQL。
 
 ## 备份和恢复
 

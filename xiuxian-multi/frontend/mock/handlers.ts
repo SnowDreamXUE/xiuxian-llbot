@@ -71,7 +71,7 @@ const system = {
   version: 1,
   values: { bot_log_path: 'logs/xiuxian-multi', system_log_path: 'logs/xiuxian-multi/system',
     log_max_bytes: 10 * 1024 ** 2, log_backup_count: 5, log_retention_days: 30,
-    log_max_total_bytes: 1024 ** 3, provider_endpoint_allowlist: ['api.example.com'] },
+    log_max_total_bytes: 1024 ** 3 },
   providers: [] as Provider[],
 }
 const audit: Body[] = []
@@ -155,8 +155,8 @@ function replaceProviders(body: Body, original: Provider[]): Provider[] {
     let url: URL
     try { url = new URL(base_url) } catch { return fail(422, '请输入合法 HTTPS 服务地址') }
     if (url.protocol !== 'https:' || url.username || url.password
-        || !system.values.provider_endpoint_allowlist.includes(url.hostname)) {
-      fail(422, 'Provider endpoint 必须为 allowlist 内的 HTTPS 地址')
+        || url.hostname === 'localhost' || url.hostname.endsWith('.local')) {
+      fail(422, 'Provider endpoint 必须为安全 HTTPS 地址')
     }
     if (!name || !model || (!row.api_key && !original.some(
       provider => provider.name === name && provider.base_url === base_url))) {
@@ -392,7 +392,7 @@ export function handleMock({ method, url, body, cookies, csrf }: Request): MockR
     const username = String(body.username ?? '').trim()
     const role = body.role
     if (!/^[\w.-]{3,64}$/.test(username) || password.length < 8 || users.some(row => row.username === username)
-        || (role !== 'admin' && role !== 'owner')) fail(422, '用户名、临时密码或角色无效')
+        || role !== 'owner') fail(422, '只能创建 Owner，请检查用户名和临时密码')
     const loginQq = String(body.login_qq ?? '').trim()
     const botName = String(body.bot_name ?? '').trim()
     const initial = body.initial_config as Body | undefined
@@ -402,23 +402,21 @@ export function handleMock({ method, url, body, cookies, csrf }: Request): MockR
       fail(422, '请填写有效且未绑定的挂机 QQ、名称、连接地址和目标群')
     }
     const created = makeUser(username, role, password, true, true)
-    const account = role === 'owner' ? makeAccount(created, botName, loginQq,
-      { ws_url: initial!.ws_url, group_id: Number(initial!.group_id), access_token: initial!.access_token }) : null
+    const account = makeAccount(created, botName, loginQq,
+      { ws_url: initial!.ws_url, group_id: Number(initial!.group_id), access_token: initial!.access_token })
     users.push(created)
-    if (account) accounts.push(account)
-    audit.unshift({ id: ++nextRecord, actor_user_id: user.id, account_id: account?.identity.id ?? null,
-      event: account ? 'account.create' : 'user.create_admin', detail: '{}', created_at: now() })
-    return ok({ user: userPublic(created), account: account?.identity ?? null })
+    accounts.push(account)
+    audit.unshift({ id: ++nextRecord, actor_user_id: user.id, account_id: account.identity.id,
+      event: 'account.create', detail: '{}', created_at: now() })
+    return ok({ user: userPublic(created), account: account.identity })
   }
   const userPath = /^\/admin\/users\/(\d+)\/(active|password|revoke-sessions)$/.exec(path)
   if (userPath && method === 'POST') {
     const target = users.find(row => row.id === Number(userPath[1]))
     if (!target) fail(404, '用户不存在')
+    if (target.role === 'admin') fail(422, '管理员账号不能通过用户管理操作')
     if (userPath[2] === 'active') {
       if (typeof body.active !== 'boolean') fail(422, 'active 必须是布尔值')
-      if (!body.active && target.role === 'admin' && users.filter(row => row.role === 'admin' && row.is_active).length === 1) {
-        fail(422, '不能停用最后一个管理员')
-      }
       target.is_active = body.active
       if (!target.is_active) revoke(target)
     } else if (userPath[2] === 'password') {

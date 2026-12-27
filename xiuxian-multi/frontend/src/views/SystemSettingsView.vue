@@ -20,9 +20,7 @@ const values = reactive({
   bot_log_path: '', system_log_path: '', log_max_bytes: 10 * 1024 * 1024,
   log_backup_count: 5, log_retention_days: 30,
   log_max_total_bytes: 1024 * 1024 * 1024,
-  provider_endpoint_allowlist: [] as string[],
 })
-const allowlistText = ref('')
 const providers = ref<Provider[]>([])
 const providerDraft = reactive({ name: '', base_url: '', model: '', api_key: '', enabled: true })
 const providerIndex = ref(-1)
@@ -44,7 +42,6 @@ async function load() {
     ])
     version.value = settings.version
     Object.assign(values, settings.values)
-    allowlistText.value = values.provider_endpoint_allowlist.join('\n')
     providers.value = providerRows.map(provider => ({ ...provider, api_key: '' }))
     storage.value = storageInfo
   } catch (cause) {
@@ -57,15 +54,12 @@ async function load() {
 async function saveSettings() {
   busy.value = true
   error.value = ''
-  const cleanAllowlist = [...new Set(allowlistText.value.split(/[\n,]/)
-    .map(host => host.trim().toLowerCase()).filter(Boolean))]
   try {
     const result = await api<{ version: number }>('/api/admin/system-settings', 'PUT', {
       version: version.value,
-      values: { ...values, provider_endpoint_allowlist: cleanAllowlist },
+      values: { ...values },
     })
     version.value = result.version
-    values.provider_endpoint_allowlist = cleanAllowlist
     conflict.value = false
     ElMessage.success('系统设置已保存。日志路径与轮转策略在 Web 重启后生效。')
   } catch (cause) {
@@ -164,7 +158,7 @@ function formatBytes(bytes: number) {
       <p>日志目录和轮转规则在 Web 服务重启后生效。</p></div></div>
     <div v-if="error" class="notice notice-error" role="alert">{{ error }}</div>
     <div v-if="conflict" class="notice notice-warning">
-      系统设置已被其他管理员更新。<el-button link @click="load">重新读取</el-button>
+      系统设置已被其他操作更新。<el-button link @click="load">重新读取</el-button>
     </div>
     <section class="content-panel config-panel" :aria-busy="busy">
       <div class="panel-heading"><div><h2>日志保存</h2><p>Bot 日志按账号隔离，系统日志单独保存。</p></div></div>
@@ -181,9 +175,6 @@ function formatBytes(bytes: number) {
           <el-input-number id="retention-days" v-model="values.log_retention_days" :min="1" :max="3650" :controls="false" /></div>
         <div class="field-row"><div class="field-copy"><label for="total-bytes">日志总空间上限</label></div>
           <el-input-number id="total-bytes" v-model="values.log_max_total_bytes" :min="1024" :max="1099511627776" :controls="false" /></div>
-        <div class="field-row field-wide"><div class="field-copy"><label for="endpoint-hosts">允许的 AI 服务域名</label>
-          <small>每行一个主机名。仅 HTTPS 且列入此表的服务地址可保存。</small></div>
-          <el-input id="endpoint-hosts" v-model="allowlistText" type="textarea" :rows="4" /></div>
       </div>
       <div class="panel-actions">
         <el-button class="primary-button" type="primary" :loading="busy" @click="saveSettings">保存系统设置</el-button>

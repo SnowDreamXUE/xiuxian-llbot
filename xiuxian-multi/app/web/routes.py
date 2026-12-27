@@ -35,7 +35,7 @@ SESSION_COOKIE = "xiuxian_multi_session"
 CSRF_COOKIE = "xiuxian_multi_csrf_preauth"
 SAFE_SYSTEM_FIELDS = {
     "bot_log_path", "system_log_path", "log_max_bytes", "log_backup_count",
-    "log_retention_days", "log_max_total_bytes", "provider_endpoint_allowlist",
+    "log_retention_days", "log_max_total_bytes",
 }
 NUMERIC_SYSTEM_FIELDS = {
     "log_max_bytes", "log_backup_count", "log_retention_days",
@@ -197,27 +197,23 @@ async def change_password(request: Request, response: Response, body: dict,
 async def create_user(request: Request, body: dict,
                       admin=Depends(require_admin)):
     role = str(body.get("role") or "")
+    if role != "owner":
+        raise HTTPException(status_code=422, detail="管理员只能创建 Owner")
     username = str(body.get("username") or "")
     password = str(body.get("password") or "")
     auth = AuthService(request.app.state.config)
 
     def create(db):
-        if role == "admin":
-            user = auth.create_admin(db, username, password,
-                                     actor=db.get(AppUser, admin["id"]))
-            return {"user": _user_row(user), "account": None}
-        if role == "owner":
-            initial = body.get("initial_config", {})
-            if not isinstance(initial, dict):
-                raise ConfigError("初始连接设置必须是对象")
-            owner, account = auth.create_owner_with_account(
-                db, username=username, password=password,
-                login_qq=body.get("login_qq"), bot_name=str(body.get("bot_name") or ""),
-                initial_config=initial, actor=db.get(AppUser, admin["id"]))
-            _audit(db, admin["id"], "account.create", account.id,
-                   {"owner_id": owner.id})
-            return {"user": _user_row(owner), "account": _account_row(account)}
-        raise ConfigError("角色只能是 admin 或 owner")
+        initial = body.get("initial_config", {})
+        if not isinstance(initial, dict):
+            raise ConfigError("初始连接设置必须是对象")
+        owner, account = auth.create_owner_with_account(
+            db, username=username, password=password,
+            login_qq=body.get("login_qq"), bot_name=str(body.get("bot_name") or ""),
+            initial_config=initial, actor=db.get(AppUser, admin["id"]))
+        _audit(db, admin["id"], "account.create", account.id,
+               {"owner_id": owner.id})
+        return {"user": _user_row(owner), "account": _account_row(account)}
 
     try:
         return envelope(await db_call(request, create), "用户已创建")
@@ -395,7 +391,7 @@ async def get_system_providers(request: Request, admin=Depends(require_admin)):
 async def replace_system_providers(request: Request, body: dict,
                                    admin=Depends(require_admin)):
     providers = body.get("providers") or []
-    _validate_provider_endpoints(request, providers)
+    _validate_provider_endpoints(providers)
     try:
         version = await db_call(request, lambda db:
             request.app.state.config.replace_providers(
@@ -435,7 +431,7 @@ async def get_account_providers(request: Request, account_id: int,
 async def replace_account_providers(request: Request, account_id: int,
                                     body: dict, user=Depends(account_access)):
     providers = body.get("providers") or []
-    _validate_provider_endpoints(request, providers)
+    _validate_provider_endpoints(providers)
     try:
         def replace(db):
             config = request.app.state.config
@@ -456,12 +452,10 @@ async def replace_account_providers(request: Request, account_id: int,
         raise HTTPException(status_code=422, detail=str(error)) from error
 
 
-def _validate_provider_endpoints(request: Request, providers: list[dict]) -> None:
+def _validate_provider_endpoints(providers: list[dict]) -> None:
     if not isinstance(providers, list) or any(
             not isinstance(provider, dict) for provider in providers):
         raise HTTPException(status_code=422, detail="providers 必须是对象列表")
-    allowlist = request.app.state.system_config.get("provider_endpoint_allowlist", [])
-    allowed = {str(host).lower() for host in allowlist}
     for provider in providers:
         parsed = urlparse(str(provider.get("base_url") or ""))
         host = (parsed.hostname or "").lower()
@@ -475,8 +469,6 @@ def _validate_provider_endpoints(request: Request, providers: list[dict]) -> Non
             raise HTTPException(status_code=422, detail="Provider endpoint 不能指向本地或私有网络")
         if host in {"localhost", "metadata.google.internal"} or host.endswith(".local"):
             raise HTTPException(status_code=422, detail="Provider endpoint 不能指向本地网络")
-        if host not in allowed:
-            raise HTTPException(status_code=422, detail="Provider endpoint 不在管理员 allowlist 中")
 
 
 async def _reload_account(request: Request, account_id: int, user: dict):
@@ -702,14 +694,11 @@ async def system_settings(request: Request, admin=Depends(require_admin)):
         row = db.get(SystemSetting, 1)
         values = {"bot_log_path": str(DEFAULT_LOG_ROOT),
                   "log_max_bytes": MAX_BYTES, "log_backup_count": BACKUP_COUNT,
-                  "log_retention_days": 30, "log_max_total_bytes": 1024 ** 3,
-                  "provider_endpoint_allowlist": []}
+                  "log_retention_days": 30, "log_max_total_bytes": 1024 ** 3}
         for setting in db.scalars(select(SystemSettingValue)):
             value = setting.field_value
             if value is not None and setting.field_name in NUMERIC_SYSTEM_FIELDS:
                 value = int(value)
-            elif value and setting.field_name == "provider_endpoint_allowlist":
-                value = json.loads(value)
             if setting.field_name in SAFE_SYSTEM_FIELDS and value is not None:
                 values[setting.field_name] = value
         if "system_log_path" not in values:
@@ -735,12 +724,6 @@ async def save_system_settings(request: Request, body: dict,
                     value = str(value).strip()
                     if not value:
                         raise ConfigError(f"{name} 不能为空")
-                elif name == "provider_endpoint_allowlist":
-                    if not isinstance(value, list) or any(
-                            not isinstance(host, str) or not host.strip()
-                            for host in value):
-                        raise ConfigError("endpoint allowlist 必须是域名列表")
-                    value = sorted({host.strip().lower() for host in value})
                 else:
                     value = int(value)
                     bounds = {"log_max_bytes": (1024, 2**30),
@@ -780,13 +763,8 @@ async def set_user_active(request: Request, user_id: int, body: dict,
         target = db.get(AppUser, user_id)
         if target is None:
             raise ValueError("用户不存在")
-        if target.role == "admin" and not active:
-            active_admins = list(db.scalars(select(AppUser).where(
-                AppUser.role == "admin", AppUser.is_active.is_(True)
-            ).with_for_update()))
-            count = len(active_admins)
-            if count <= 1:
-                raise ValueError("不能禁用最后一个有效管理员")
+        if target.role == "admin":
+            raise PermissionError("管理员账号不能通过用户管理启用或停用")
         target.is_active = active
         if not active:
             db.execute(select(WebSession).where(
@@ -803,6 +781,8 @@ async def set_user_active(request: Request, user_id: int, body: dict,
         return envelope(await db_call(request, update))
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
+    except PermissionError as error:
+        raise HTTPException(status_code=403, detail=str(error)) from error
 
 
 @router.post("/admin/users/{user_id}/password")
@@ -816,6 +796,8 @@ async def reset_password(request: Request, user_id: int, body: dict,
         target = db.get(AppUser, user_id)
         if target is None:
             raise ValueError("用户不存在")
+        if target.role == "admin":
+            raise PermissionError("请由管理员本人在个人资料中修改密码")
         target.password_hash = password_hash
         target.must_change_password = True
         for session in db.scalars(select(WebSession).where(
@@ -829,12 +811,19 @@ async def reset_password(request: Request, user_id: int, body: dict,
         return envelope({"reset": True})
     except ValueError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
+    except PermissionError as error:
+        raise HTTPException(status_code=403, detail=str(error)) from error
 
 
 @router.post("/admin/users/{user_id}/revoke-sessions")
 async def revoke_sessions(request: Request, user_id: int,
                           admin=Depends(require_admin)):
     def update(db):
+        target = db.get(AppUser, user_id)
+        if target is None:
+            raise ValueError("用户不存在")
+        if target.role == "admin":
+            raise PermissionError("管理员会话只能由本人登出")
         rows = list(db.scalars(select(WebSession).where(
             WebSession.user_id == user_id,
             WebSession.revoked_at.is_(None))))
@@ -843,7 +832,12 @@ async def revoke_sessions(request: Request, user_id: int,
         _audit(db, admin["id"], "user.revoke_sessions",
                detail={"user_id": user_id, "count": len(rows)})
         return len(rows)
-    return envelope({"revoked": await db_call(request, update)})
+    try:
+        return envelope({"revoked": await db_call(request, update)})
+    except ValueError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    except PermissionError as error:
+        raise HTTPException(status_code=403, detail=str(error)) from error
 
 
 @router.post("/admin/accounts/{account_id}/active")

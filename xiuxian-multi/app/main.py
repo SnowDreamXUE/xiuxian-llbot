@@ -81,9 +81,6 @@ def _load_system_config(session_factory) -> dict:
         for item in db.scalars(select(SystemSettingValue)):
             if item.field_value is None:
                 values[item.field_name] = None
-            elif item.field_name == "provider_endpoint_allowlist":
-                import json
-                values[item.field_name] = json.loads(item.field_value)
             else:
                 values[item.field_name] = item.field_value
         return values

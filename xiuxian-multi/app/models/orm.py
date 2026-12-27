@@ -17,12 +17,17 @@ IDENTIFIER = BigInteger().with_variant(Integer, "sqlite")
 
 class AppUser(Base):
     __tablename__ = "app_users"
-    __table_args__ = (CheckConstraint("role IN ('admin', 'owner')"),)
+    __table_args__ = (
+        CheckConstraint("role IN ('admin', 'owner')"),
+        UniqueConstraint("admin_singleton", name="uq_app_users_single_admin"),
+    )
 
     id: Mapped[int] = mapped_column(IDENTIFIER, primary_key=True, autoincrement=True)
     username: Mapped[str] = mapped_column(String(64), unique=True)
     password_hash: Mapped[str] = mapped_column(String(255))
     role: Mapped[str] = mapped_column(String(8))
+    admin_singleton: Mapped[int | None] = mapped_column(Integer,
+        Computed("CASE WHEN role = 'admin' THEN 1 ELSE NULL END", persisted=True))
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     must_change_password: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(3), server_default=func.now(3))

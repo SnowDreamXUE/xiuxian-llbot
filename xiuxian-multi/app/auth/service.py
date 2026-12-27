@@ -23,8 +23,11 @@ class AuthService:
     def create_admin(self, db: Session, username: str, password: str,
                      actor: AppUser | None = None, *,
                      bootstrap: bool = False) -> AppUser:
-        if not bootstrap and (actor is None or actor.role != "admin" or not actor.is_active):
-            raise PermissionError("仅启用的管理员可以创建管理员用户")
+        if not bootstrap:
+            raise PermissionError("管理员只能通过 bootstrap 创建")
+        if db.scalar(select(AppUser.id).where(
+                AppUser.role == "admin").limit(1)) is not None:
+            raise ValueError("管理员已存在，拒绝重复创建")
         self._validate_credentials(username, password)
         user = AppUser(username=username.strip(), password_hash=hash_password(password),
                        role="admin", is_active=True, must_change_password=True)

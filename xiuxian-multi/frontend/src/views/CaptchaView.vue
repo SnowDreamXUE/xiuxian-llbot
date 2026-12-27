@@ -37,7 +37,7 @@ const pending = computed(() => !!runtime.status?.captcha_pending)
 const captchaStatus = computed(() => runtime.status?.captcha)
 const providerHelp = computed(() => settings.provider_mode === 'default'
   ? '使用管理员配置的系统默认服务。'
-  : '仅供当前挂机号使用，服务地址须在系统 allowlist 中。')
+  : '仅供当前挂机号使用，服务地址需使用 HTTPS。')
 const providerAvailable = computed(() => settings.provider_mode === 'default'
   ? availability.value.default_available : availability.value.custom_available)
 
