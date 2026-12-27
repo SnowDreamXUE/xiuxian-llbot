@@ -9,11 +9,14 @@ QQ 群聊游戏「小小修仙」的自动挂机机器人项目。
 | 版本 | 适用环境 | 连接方式 | 说明 |
 |---|---|---|---|
 | [xiuxian-web](xiuxian-web/README.md) | 宝塔面板 / 云服务器 / 本地 | LLBot OneBot v11 正向 WebSocket | **推荐**，主维护版本。业务代码由 SnowLuma-web 迁移而来、此后独立维护，网页控制台 + MySQL 配置管理 |
+| [xiuxian-enhanced](xiuxian-enhanced/README.md) | 单用户独立部署 | LLBot OneBot v11 正向 WebSocket | 独立增强项目，联动辅助机器人进行悬赏令和秘域路线选择，数据库结构可复用 |
 | [xiuxian-multi](xiuxian-multi/README.md) | 多 QQ 档案 / 独立部署 | 每档案使用对应的 LLBot OneBot v11 正向 WebSocket | 多账户控制台，使用独立 MySQL 库。部署及实机待验收项目见 [部署手册](xiuxian-multi/DEPLOY.md) 和 [待验证清单](xiuxian-multi/PENDING_VALIDATION.md) |
 | [OneBotButtonBridge](OneBotButtonBridge/README.md) | 独立 LLBot 插件 | OneBot v11 | 补全 QQ 群消息的原生内联键盘上报，提供 `click_inline_keyboard_button` 扩展接口 |
 | [LogCatch](LogCatch/README.md) | 开发 / 排查工具 | OneBot v11 正向 WebSocket | 采集并保存目标群原始事件（含 `keyboard` 段），按天切割、自动清理过期日志 |
 
 SnowLuma-web 版本的功能在 xiuxian-web 中全部保留（签到、宗门丹药、宗门任务、悬赏令、秘境探索、双修、游历感悟、灵田收取、晚间查漏、验证码处理、坊市监控和药材自动上架，支持 `default_state` 重启恢复），并在此之上继承了带账号登录的网页控制台、MySQL 配置管理、敏感信息加密、配置版本冲突保护和审计日志。
+
+`xiuxian-enhanced` 是独立的单用户变体，保留原有挂机功能，并增加辅助机器人联动选择。它使用独立项目目录和部署入口，云端数据库可以通过数据传输复用源库数据。
 
 > **提示**：GitHub 的 Release 发布不一定对应最新代码，新功能可能尚未随 Release 打包。建议直接克隆或下载仓库主分支获取最新版本：
 >
@@ -49,6 +52,7 @@ xiaoxiao-llbot/
 │   ├── webui/                # 前端构建产物（npm run build 直出此处，git 不追踪，部署时随项目上传）
 │   ├── frontend/             # Vue 控制台源码（仅本机开发需要，部署无需上传）
 │   └── app/                  # FastAPI 接口与机器人业务
+├── xiuxian-enhanced/         # 单用户增强挂机项目
 ├── xiuxian-multi/           # 多账户控制台，独立部署
 ├── OneBotButtonBridge/       # 独立 LLBot 插件，提供群消息原生键盘上报和回调按钮点击接口
 └── LogCatch/                 # 事件采集工具：保存目标群原始事件
