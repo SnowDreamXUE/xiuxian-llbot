@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""修仙 Web 启动入口：python run.py"""
+"""xiuxian-enhanced 启动入口：python run.py"""
 
 from pathlib import Path
 

@@ -5,11 +5,14 @@ import asyncio
 import logging
 import re
 from ..parsers import (
+    BountyTask,
     DailyStatus,
     daily_summary,
+    parse_assistant_bounty,
     parse_bounty_list,
     parse_daily,
     parse_minutes,
+    select_assistant_bounty,
 )
 
 # 重启后恢复进行中的悬赏令时，结束通知可能在脚本离线期间丢失；超时后尝试直接结算
@@ -19,6 +22,33 @@ logger = logging.getLogger("xiuxian")
 
 
 class BountyMixin:
+    @staticmethod
+    def _drain_assistant_queue(queue):
+        while not queue.empty():
+            queue.get_nowait()
+
+    async def _assistant_bounty_choice(self, tasks: list[BountyTask]):
+        """等待本轮辅助建议，失败时返回 None 让调用方走原策略。"""
+        if not self.cfg.get("assistant_qq"):
+            return None
+        timeout = float(self.cfg.get("assistant_wait_timeout", 5.0))
+        deadline = asyncio.get_running_loop().time() + timeout
+        while True:
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                return None
+            try:
+                text, _raw = await asyncio.wait_for(
+                    self._assistant_bounty_q.get(), remaining)
+            except asyncio.TimeoutError:
+                return None
+            choice = select_assistant_bounty(
+                tasks, parse_assistant_bounty(text),
+                str(self.cfg.get("assistant_bounty_strategy") or "修为优先"))
+            if choice is not None:
+                return choice
+            logger.warning("辅助悬赏建议无法匹配当前面板，继续等待")
+
     async def do_bounties(self, st: DailyStatus):
         if st.bounty_left <= 0:
             return
@@ -32,6 +62,7 @@ class BountyMixin:
             elif state == "宗门闭关中":
                 await self.cmd("宗门出关")
                 state = "空闲中"
+            self._drain_assistant_queue(self._assistant_bounty_q)
             r = await self.cmd("悬赏令刷新")
             if "次数已用尽" in r:
                 logger.info("悬赏令刷新次数已用尽")
@@ -45,11 +76,19 @@ class BountyMixin:
             if not tasks:
                 logger.error("悬赏令列表解析失败，原样记录：%s", r[:150])
                 return
-            # 策略：成功率最高优先；相同则基础修为奖励最大
-            best = max(tasks, key=lambda t: (t.rate, t.reward))
-            logger.info("悬赏任务：[%s]，选择 悬赏%d（成功率 %d%%，奖励 %d 修为）",
-                        ", ".join(f"{t.idx}:{t.rate}%/{t.reward}" for t in tasks),
-                        best.idx, best.rate, best.reward)
+            enhanced = await self._assistant_bounty_choice(tasks)
+            if enhanced is not None:
+                best = enhanced
+                logger.info(
+                    "辅助策略选择悬赏%d（策略=%s，任务=%s）",
+                    best.idx, self.cfg.get("assistant_bounty_strategy", "修为优先"),
+                    best.name)
+            else:
+                # 原有策略：成功率最高优先；相同则基础修为奖励最大
+                best = max(tasks, key=lambda t: (t.rate, t.reward))
+                logger.info("悬赏任务：[%s]，选择 悬赏%d（成功率 %d%%，奖励 %d 修为）",
+                            ", ".join(f"{t.idx}:{t.rate}%/{t.reward}" for t in tasks),
+                            best.idx, best.rate, best.reward)
             self._drain_queue(self.bounty_done_q)
             res = await self.cmd(f"悬赏令接取{best.idx}")
             if "悬赏令接取成功" not in res:

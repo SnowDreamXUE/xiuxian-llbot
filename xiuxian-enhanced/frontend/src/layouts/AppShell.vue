@@ -31,7 +31,6 @@ const groups = [
     { label: '验证码', path: '/captcha' },
     { label: '自定义指令', path: '/custom-commands' },
     { label: '双修', path: '/dual' },
-    { label: '用户管理', path: '/users' },
     { label: '审计日志', path: '/audit' },
   ] },
   { label: '系统设置', links: [

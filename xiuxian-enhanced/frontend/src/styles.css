@@ -133,6 +133,10 @@ p { color: var(--muted); }
 .field-control > .el-date-editor { width: 100%; max-width: 290px; }
 .field-control > .el-input-number { max-width: 170px; }
 .field-control > .el-radio-group { flex: 0 0 auto; }
+.priority-list { width: min(100%, 430px); display: grid; gap: 6px; }
+.priority-item { display: flex; align-items: center; gap: 8px; min-height: 34px; padding: 4px 8px; border: 1px solid #dce7ee; border-radius: 8px; background: #f8fbfd; color: #365466; font-size: 12px; }
+.priority-index { display: inline-flex; width: 20px; height: 20px; align-items: center; justify-content: center; border-radius: 50%; background: #e6f1f7; color: #47758d; font-size: 11px; }
+.priority-actions { margin-left: auto; display: inline-flex; gap: 2px; }
 .segmented-control { display: inline-flex; max-width: 100%; padding: 3px; border: 1px solid #dce7ee; border-radius: 9px; background: #f2f6f9; }
 .segmented-control .el-radio-button { flex: 1 1 auto; }
 .segmented-control .el-radio-button__inner { min-height: 30px; padding: 7px 12px; border: 0 !important; border-radius: 6px !important; background: transparent; box-shadow: none !important; color: #6b8190; font-size: 11px; line-height: 16px; white-space: nowrap; }
@@ -326,8 +330,8 @@ p { color: var(--muted); }
   .field-control { min-width: 42%; }
   .field-control > .el-select, .field-control > .el-input, .field-control > .el-input-number,
   .field-control > .el-date-editor { max-width: 185px; }
-  .field-row:has(.segmented-control) { align-items: flex-start; flex-direction: column; gap: 10px; padding: 14px 0; }
-  .field-row:has(.segmented-control) .field-control { width: 100%; min-width: 0; justify-content: flex-start; }
+  .field-row:has(.segmented-control), .field-row:has(.priority-list) { align-items: flex-start; flex-direction: column; gap: 10px; padding: 14px 0; }
+  .field-row:has(.segmented-control) .field-control, .field-row:has(.priority-list) .field-control { width: 100%; min-width: 0; justify-content: flex-start; }
   .table-toolbar { flex-wrap: wrap; }
   .table-toolbar > * { flex: 1; min-width: 140px; }
   .pagination-row { align-items: flex-start; flex-direction: column; gap: 8px; }

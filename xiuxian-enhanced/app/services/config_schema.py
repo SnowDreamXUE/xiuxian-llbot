@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """主配置字段模型：校验语义与旧版 app/config.py 保持一致，供 UI 展示元数据。"""
 
+import json
 import re
 
 CUSTOM_TIME_RE = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
@@ -9,6 +10,12 @@ REALM_TYPES = ("秘境", "秘域")
 SECT_TASK_MODES = ("仅除魔令", "除魔令+宗门密令", "全部任务")
 DEFAULT_STATES = ("闭关", "宗门闭关")
 NOTIFY_MODES = ("group", "private")
+ASSISTANT_BOUNTY_STRATEGIES = ("修为优先", "坊市价值优先")
+ASSISTANT_REALM_PRIORITIES = (
+    "未探索优先并高危补齐",
+    "未探索优先",
+    "高危优先",
+)
 
 DAILY_TASKS = {
     "checkin": "签到",
@@ -39,6 +46,19 @@ FIELD_DEFS: list[dict] = [
     {"name": "bot_qq", "label": "小小机器人 QQ", "type": "qq",
      "default": None, "required": False,
      "desc": "用于过滤非小小消息；留空不过滤"},
+    {"name": "assistant_qq", "label": "辅助机器人 QQ", "type": "qq_nullable",
+     "default": None, "required": False,
+     "desc": "用于接收辅助机器人的悬赏和秘域建议；留空时沿用原有挂机逻辑"},
+    {"name": "assistant_bounty_strategy", "label": "悬赏选择策略", "type": "enum",
+     "default": "修为优先", "choices": list(ASSISTANT_BOUNTY_STRATEGIES),
+     "desc": "辅助机器人有响应时按修为或坊市实时价值选择悬赏"},
+    {"name": "assistant_realm_priority", "label": "秘域策略优先级", "type": "priority",
+     "default": list(ASSISTANT_REALM_PRIORITIES),
+     "choices": list(ASSISTANT_REALM_PRIORITIES),
+     "desc": "辅助方案不存在或不适用时按顺序尝试下一策略"},
+    {"name": "assistant_wait_timeout", "label": "辅助响应等待（秒）", "type": "float",
+     "default": 5.0, "min": 1, "max": 30,
+     "desc": "超过此时间没有匹配建议时回退原有选择"},
     {"name": "admin_qq", "label": "管理员 QQ", "type": "qq",
      "default": None, "required": False,
      "desc": "验证码/坊市/药材通知接收人；留空则不发通知"},
@@ -205,6 +225,24 @@ def validate_field(name: str, value):
         if not re.fullmatch(r"([01]\d|2[0-3]):([0-5]\d)", text):
             raise ConfigError(f"{field['label']} 必须是 HH:MM 格式")
         return text
+
+    if ftype == "priority":
+        if isinstance(value, (list, tuple)):
+            items = [str(item).strip() for item in value]
+        else:
+            try:
+                parsed = json.loads(str(value or ""))
+            except (TypeError, ValueError, json.JSONDecodeError) as error:
+                raise ConfigError(f"{field['label']} 格式不正确") from error
+            if not isinstance(parsed, list):
+                raise ConfigError(f"{field['label']} 必须是列表")
+            items = [str(item).strip() for item in parsed]
+        if (len(items) != len(field["choices"])
+                or len(set(items)) != len(items)
+                or set(items) != set(field["choices"])):
+            raise ConfigError(
+                f"{field['label']} 必须包含全部策略且不能重复")
+        return items
 
     if ftype == "secret":
         text = str(value or "")

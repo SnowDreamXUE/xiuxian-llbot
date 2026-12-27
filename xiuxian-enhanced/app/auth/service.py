@@ -138,6 +138,10 @@ class AuthService:
             self.audit(db, username, "login", None, "failure", {
                 "ip": source_ip, "reason": "disabled"})
             raise fail
+        if user.role != "admin":
+            self.audit(db, username, "login", None, "failure", {
+                "ip": source_ip, "reason": "single_user_mode"})
+            raise fail
         if user.locked_until and user.locked_until > naive_now():
             self.audit(db, username, "login", None, "failure", {
                 "ip": source_ip, "reason": "locked"})

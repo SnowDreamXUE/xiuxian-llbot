@@ -20,6 +20,9 @@ class BaseMixin:
         # 又不会让其他指令把结束推送误认为自己的回复。
         self.bounty_done_q: asyncio.Queue[str] = asyncio.Queue()
         self.realm_done_q: asyncio.Queue[str] = asyncio.Queue()
+        # 增强版辅助机器人建议队列；未配置 assistant_qq 时永远不消费。
+        self._assistant_bounty_q: asyncio.Queue[tuple[str, dict]] = asyncio.Queue()
+        self._assistant_realm_q: asyncio.Queue[tuple[str, dict]] = asyncio.Queue()
         # 串行化所有主动操作（每日流程 / 灵田收取 / 定时游历），
         # 避免并发发送指令导致回复串扰；长时任务的纯等待阶段会临时释放它。
         self.op_lock = asyncio.Lock()

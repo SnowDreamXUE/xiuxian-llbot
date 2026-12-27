@@ -32,7 +32,7 @@ def create_app() -> FastAPI:
         # 在 uvicorn 完成 dictConfig 之后重定向 Web 层日志（幂等）：
         # uvicorn 访问/错误日志 + xiuxian.web → log/web/ 子目录，终端只留 bot 日志
         setup_web_logging()
-        logger.info("修仙 Web 版本 %s 启动", __version__)
+        logger.info("xiuxian-enhanced 版本 %s 启动", __version__)
         engine = create_db_engine(settings)
         try:
             check_and_migrate(engine)

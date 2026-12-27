@@ -2,7 +2,6 @@
 """LLBot 消息文本解析"""
 
 import re
-import json
 from dataclasses import dataclass
 from datetime import timedelta
 
@@ -48,6 +47,7 @@ class AssistantRealmRoute:
 
     label: str
     places: tuple[str, ...]
+    grades: tuple[str, ...] = ()
     description: str = ""
     unexplored_count: int = 0
     high_risk: bool = False
@@ -306,7 +306,7 @@ def parse_assistant_bounty(text: str) -> list[AssistantBountyTask]:
 def parse_assistant_realm_routes(text: str) -> list[AssistantRealmRoute]:
     """解析辅助机器人秘域路线，候选数量不固定。"""
     marker = re.compile(
-        r"(?m)^\s*(?P<label>[A-Za-z0-9一二三四五六七八九十]+)\s*-\|\s*"
+        r"(?m)^\s*(?P<label>[^\s|]+)\s*-\|\s*"
         r"(?P<path>[^\n]+)"
     )
     marks = list(marker.finditer(text))
@@ -314,22 +314,23 @@ def parse_assistant_realm_routes(text: str) -> list[AssistantRealmRoute]:
     for index, mark in enumerate(marks):
         segment = text[mark.end(): marks[index + 1].start()
                         if index + 1 < len(marks) else len(text)]
-        places = tuple(
-            part.strip().split("·", 1)[-1].strip()
-            for part in re.split(r"\s*(?:→|->|➜|＞)\s*", mark.group("path"))
-            if part.strip()
-        )
+        path_parts = [part.strip() for part in re.split(
+            r"\s*(?:→|->|➜|＞)\s*", mark.group("path")) if part.strip()]
+        grades = tuple(part.split("·", 1)[0].strip()
+                       if "·" in part else "" for part in path_parts)
+        places = tuple(part.split("·", 1)[-1].strip() for part in path_parts)
         if not places:
             continue
         description_lines = [
             line.strip().lstrip("> ") for line in segment.splitlines()
             if line.strip().startswith(">")
         ]
-        description = " ".join(description_lines)
+        description = " ".join(description_lines) or segment.replace("\n", " ")
         unexplored_match = re.search(r"未探索\s*[（(]\s*(\d+)\s*/", description)
         routes.append(AssistantRealmRoute(
             label=mark.group("label"),
             places=places,
+            grades=grades,
             description=description,
             unexplored_count=int(unexplored_match.group(1))
             if unexplored_match else 0,
@@ -337,6 +338,87 @@ def parse_assistant_realm_routes(text: str) -> list[AssistantRealmRoute]:
             high_risk_fill="高危补齐" in description,
         ))
     return routes
+
+
+def select_assistant_bounty(
+        tasks: list[BountyTask], suggestions: list[AssistantBountyTask],
+        strategy: str) -> BountyTask | None:
+    """选择名称、编号均与当前面板匹配且收益字段完整的推荐悬赏。"""
+    task_by_index = {task.idx: task for task in tasks}
+    ranked = []
+    for suggestion in suggestions:
+        task = task_by_index.get(suggestion.idx)
+        if (task is None or not task.name
+                or task.name != suggestion.name):
+            continue
+        if strategy == "修为优先" and suggestion.cultivation is not None:
+            ranked.append((suggestion.cultivation, -task.idx, task))
+        elif strategy == "坊市价值优先" and suggestion.market_value is not None:
+            ranked.append((suggestion.market_value, -task.idx, task))
+    return max(ranked, default=(None, None, None))[-1]
+
+
+def _match_route_buttons(route: AssistantRealmRoute, buttons):
+    """按难度和地点前缀匹配完整路线，拒绝地点重复和非选区按钮。"""
+    if len(route.places) != 3:
+        return None
+    matched = []
+    used = set()
+    for index, place in enumerate(route.places):
+        candidates = [
+            button for button in buttons
+            if str(button.get("label") or "").startswith(("低·", "中·", "高·"))
+            and str(button.get("label") or "").split("·", 1)[-1].startswith(place)
+            and (not route.grades or str(button.get("label") or "").startswith(
+                f"{route.grades[index]}·"))
+        ]
+        if len(candidates) != 1 or id(candidates[0]) in used:
+            return None
+        used.add(id(candidates[0]))
+        matched.append(candidates[0])
+    grades = [str(button["label"]).split("·", 1)[0] for button in matched]
+    if grades.count("高") > 1:
+        return None
+    return matched
+
+
+def select_assistant_realm_route(
+        routes: list[AssistantRealmRoute], buttons,
+        priorities: list[str]) -> tuple[list[dict] | None, str | None]:
+    """按设置的秘域策略顺序选择第一个完整且符合面板约束的方案。"""
+    usable = [(route, _match_route_buttons(route, buttons))
+              for route in routes]
+    usable = [(route, matched) for route, matched in usable
+              if matched is not None]
+    if not usable:
+        return None, None
+    for priority in priorities:
+        if priority == "未探索优先并高危补齐":
+            candidates = [
+                (route, matched) for route, matched in usable
+                if route.unexplored_count > 0 and route.high_risk_fill
+            ]
+            if candidates:
+                route, matched = max(
+                    candidates, key=lambda item: (item[0].unexplored_count,
+                                                  item[0].label))
+                return matched, route.label
+        elif priority == "未探索优先":
+            candidates = [(route, matched) for route, matched in usable
+                          if route.unexplored_count > 0]
+            if candidates:
+                route, matched = max(
+                    candidates, key=lambda item: (item[0].unexplored_count,
+                                                  item[0].label))
+                return matched, route.label
+        elif priority == "高危优先":
+            candidates = [(route, matched) for route, matched in usable
+                          if route.high_risk]
+            if candidates:
+                route, matched = max(
+                    candidates, key=lambda item: item[0].label)
+                return matched, route.label
+    return None, None
 
 
 def parse_minutes(text: str):

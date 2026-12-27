@@ -37,7 +37,8 @@ HOT_RELOAD_FIELDS = (
     "reply_timeout", "captcha_ai_enabled", "captcha_click_action",
     "reconnect_initial_seconds", "reconnect_max_seconds",
     "market_monitor", "admin_qq", "bot_qq", "captcha_notify_mode",
-    "auto_gift_enabled",
+    "assistant_qq", "assistant_bounty_strategy", "assistant_realm_priority",
+    "assistant_wait_timeout", "auto_gift_enabled",
 )
 CONNECTION_FIELDS = ("ws_url", "access_token", "group_id", "self_qq")
 
@@ -94,7 +95,7 @@ class BotRuntime:
         self._stopped = False
         self._ws_task = asyncio.create_task(self.bot.client.run())
         logger.info(
-            "修仙 Web 版本 %s 启动（群 %s，挂机号 %s），目标地址：%s",
+            "xiuxian-enhanced 版本 %s 启动（群 %s，挂机号 %s），目标地址：%s",
             __version__, self.cfg["group_id"], self.cfg["self_qq"],
             self.cfg["ws_url"],
         )

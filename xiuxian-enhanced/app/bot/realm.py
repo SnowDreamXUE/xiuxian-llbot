@@ -9,9 +9,11 @@ from ..parsers import (
     daily_summary,
     get_keyboard_buttons,
     get_message_text,
+    parse_assistant_realm_routes,
     parse_daily,
     parse_realm_entry,
     parse_secret_domain_entry,
+    select_assistant_realm_route,
 )
 from .messaging import CAPTCHA_BLOCK_SECONDS
 
@@ -46,6 +48,42 @@ logger = logging.getLogger("xiuxian")
 
 
 class RealmMixin:
+    @staticmethod
+    def _drain_assistant_realm_queue(queue):
+        while not queue.empty():
+            queue.get_nowait()
+
+    async def _assistant_zone_selection(self, raw: dict):
+        """等待并选择辅助路线，无法选择时返回 (None, None)。"""
+        if not self.cfg.get("assistant_qq"):
+            return None, None
+        domain_name = self._parse_domain_name(raw)
+        priorities = self.cfg.get("assistant_realm_priority") or [
+            "未探索优先并高危补齐", "未探索优先", "高危优先"
+        ]
+        timeout = float(self.cfg.get("assistant_wait_timeout", 5.0))
+        deadline = asyncio.get_running_loop().time() + timeout
+        while True:
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                return None, None
+            try:
+                text, _source = await asyncio.wait_for(
+                    self._assistant_realm_q.get(), remaining)
+            except asyncio.TimeoutError:
+                return None, None
+            if domain_name and f"秘域：{domain_name}" not in text \
+                    and f"秘域:{domain_name}" not in text:
+                logger.warning("辅助秘域建议域名不匹配，继续等待")
+                continue
+            selected, label = select_assistant_realm_route(
+                parse_assistant_realm_routes(text), self._flat_buttons(raw),
+                list(priorities))
+            if selected:
+                return selected, label
+            logger.warning("辅助秘域建议无法匹配当前地图，继续等待")
+        return None, None
+
     def _realm_type(self) -> str:
         """配置的自动探索类型：秘境 / 秘域 / 空字符串（不自动探索）。"""
         return str(self.cfg.get("realm_type") or "").strip()
@@ -260,7 +298,15 @@ class RealmMixin:
             if not zones:
                 logger.error("秘域地区面板未解析到地区按钮，放弃选区")
                 return None
-            route_name = "隐藏路线" if is_hidden else "分类选取"
+            if not is_hidden:
+                assistant_zones, assistant_label = await self._assistant_zone_selection(raw)
+                if assistant_zones:
+                    zones = assistant_zones
+                    route_name = f"辅助方案 {assistant_label}"
+                else:
+                    route_name = "分类选取"
+            else:
+                route_name = "隐藏路线"
             logger.info(
                 "秘域选区（第 %d 次尝试，%s）：%s",
                 attempt, route_name, "、".join(str(b.get("label")) for b in zones))
@@ -314,6 +360,8 @@ class RealmMixin:
         self._drain_queue(self.realm_done_q)
         try:
             # 1. 打开秘域地图（现世地区按钮）；接管时直接复用面板
+            if initial_raw is None:
+                self._drain_assistant_realm_queue(self._assistant_realm_q)
             raw = initial_raw if initial_raw is not None else await self.cmd_raw(
                 "探索秘域")
             # 2. 地区选区 → 等待路线确认（备药按钮）

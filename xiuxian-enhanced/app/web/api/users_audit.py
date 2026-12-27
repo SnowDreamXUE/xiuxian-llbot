@@ -30,18 +30,7 @@ def list_users(db: Session = Depends(get_db), user=Depends(require_admin)):
 async def create_user(request: Request, db: Session = Depends(get_db),
                       user=Depends(require_admin)):
     verify_session_csrf(request, user)
-    payload = await read_json_object(request)
-    try:
-        created = request.app.state.auth.create_user(
-            db, str(payload.get("username") or ""),
-            str(payload.get("password") or ""),
-            str(payload.get("role") or "viewer"), must_change=True,
-            actor=user.username)
-        db.commit()
-    except ValueError as error:
-        db.rollback()
-        raise HTTPException(status_code=422, detail=str(error)) from error
-    return success({"id": created.id, "username": created.username}, "用户已创建")
+    raise HTTPException(status_code=409, detail="增强版仅支持单用户，不允许创建其他账号")
 
 
 @router.post("/api/users/{user_id}/{action}")

@@ -34,7 +34,7 @@ const domains: Record<string, { title: string; summary: string; fields: string[]
   tasks: {
     title: '控制日常', summary: '各项任务按北京时间排队，前一项结束后再执行。同一时间依次执行签到、丹药领取、悬赏令、宗门任务和探索。',
     fields: ['task_checkin_enabled', 'task_checkin_time', 'task_pill_enabled', 'task_pill_time',
-      'task_bounty_enabled', 'task_bounty_time', 'task_sect_enabled', 'sect_task_mode', 'task_sect_time', 'daily_hour', 'default_state'],
+      'task_bounty_enabled', 'task_bounty_time', 'assistant_bounty_strategy', 'task_sect_enabled', 'sect_task_mode', 'task_sect_time', 'daily_hour', 'default_state'],
     features: ['checkin', 'pill', 'bounty', 'sect'], actions: ['daily', 'nightly'],
   },
   cooldown: {
@@ -45,7 +45,7 @@ const domains: Record<string, { title: string; summary: string; fields: string[]
   },
   realm: {
     title: '秘境与秘域', summary: '选择自动探索类型，查看进度，或手动接管一次探索。',
-    fields: ['task_realm_enabled', 'task_realm_time', 'realm_type', 'manual_secret_realm', 'manual_secret_realm_notice'],
+    fields: ['task_realm_enabled', 'task_realm_time', 'realm_type', 'assistant_realm_priority', 'manual_secret_realm', 'manual_secret_realm_notice'],
     features: ['realm'], actions: ['explore'],
   },
   market: {
@@ -54,11 +54,11 @@ const domains: Record<string, { title: string; summary: string; fields: string[]
   },
   connection: {
     title: '连接配置', summary: '配置 OneBot 正向 WebSocket 与目标群。连接身份更改会触发受控重连。',
-    fields: ['ws_url', 'access_token', 'group_id', 'self_qq', 'bot_qq'],
+    fields: ['ws_url', 'access_token', 'group_id', 'self_qq', 'bot_qq', 'assistant_qq'],
   },
   advanced: {
     title: '高级设置', summary: '连接节奏、通知对象和日志设置。',
-    fields: ['bot_auto_start', 'admin_qq', 'send_interval', 'api_timeout', 'reply_timeout',
+    fields: ['bot_auto_start', 'admin_qq', 'assistant_wait_timeout', 'send_interval', 'api_timeout', 'reply_timeout',
       'reconnect_initial_seconds', 'reconnect_max_seconds', 'debug', 'log_file', 'log_backup_days'],
   },
 }
@@ -66,7 +66,7 @@ const domains: Record<string, { title: string; summary: string; fields: string[]
 const page = computed(() => domains[props.domain] ?? domains.tasks)
 const selectedFields = computed(() => page.value.fields
   .flatMap(name => schema.value.filter(field => field.name === name)))
-const usesSegments = (field: Field) => (field.choices?.length ?? 0) > 0
+const usesSegments = (field: Field) => field.type !== 'priority' && (field.choices?.length ?? 0) > 0
   && (field.choices?.length ?? 0) + Number(field.type === 'enum_nullable') <= 3
 const runtimeValue = computed(() => {
   if (props.domain === 'market') return runtime.status?.runtime_switches.market_monitor
@@ -169,6 +169,15 @@ function toggleRuntime(value: string | number | boolean) {
   void run(prefix + (value ? '-on' : '-off'))
 }
 
+function movePriority(name: string, index: number, delta: number) {
+  const current = Array.isArray(values.value[name]) ? [...values.value[name]] : []
+  const target = index + delta
+  if (target < 0 || target >= current.length) return
+  const [item] = current.splice(index, 1)
+  current.splice(target, 0, item)
+  values.value[name] = current
+}
+
 function operationLabel(action: string) {
   return ({ daily: '检查日常', nightly: '运行晚间查漏', explore: '开始探索',
     'market-on': '开启坊市监控', 'market-off': '关闭坊市监控',
@@ -220,6 +229,20 @@ function operationLabel(action: string) {
             <div class="field-control">
               <el-switch v-if="field.type === 'bool'" :id="'field-' + field.name"
                          v-model="values[field.name]" />
+              <div v-else-if="field.type === 'priority'" class="priority-list">
+                <div v-for="(choice, index) in (values[field.name] ?? field.choices ?? [])"
+                     :key="choice" class="priority-item">
+                  <span class="priority-index">{{ Number(index) + 1 }}</span>
+                  <span>{{ choice }}</span>
+                  <span class="priority-actions">
+                    <el-button text size="small" :disabled="Number(index) === 0"
+                               @click="movePriority(field.name, Number(index), -1)">上移</el-button>
+                    <el-button text size="small"
+                               :disabled="Number(index) === (values[field.name]?.length ?? 1) - 1"
+                               @click="movePriority(field.name, Number(index), 1)">下移</el-button>
+                  </span>
+                </div>
+              </div>
               <el-radio-group v-else-if="usesSegments(field)"
                               :model-value="values[field.name] ?? ''"
                               :aria-labelledby="'label-' + field.name"

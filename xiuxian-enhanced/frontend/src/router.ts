@@ -8,7 +8,6 @@ const ConfigDomainView = () => import('./views/ConfigDomainView.vue')
 const ListEditorView = () => import('./views/ListEditorView.vue')
 const CaptchaView = () => import('./views/CaptchaView.vue')
 const HerbView = () => import('./views/HerbView.vue')
-const UsersView = () => import('./views/UsersView.vue')
 const AuditView = () => import('./views/AuditView.vue')
 const ProfileView = () => import('./views/ProfileView.vue')
 
@@ -47,7 +46,6 @@ export const router = createRouter({
         { path: 'captcha', component: CaptchaView, meta: adminMeta },
         { path: 'custom-commands', component: ListEditorView, props: { kind: 'custom' }, meta: adminMeta },
         { path: 'dual', component: ListEditorView, props: { kind: 'dual' }, meta: adminMeta },
-        { path: 'users', component: UsersView, meta: adminMeta },
         { path: 'audit', component: AuditView, meta: adminMeta },
         { path: 'system/connection', component: ConfigDomainView, props: { domain: 'connection' }, meta: adminMeta },
         { path: 'system/advanced', component: ConfigDomainView, props: { domain: 'advanced' }, meta: adminMeta },

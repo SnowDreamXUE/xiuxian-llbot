@@ -73,6 +73,8 @@ class MessagingMixin:
             at_me = text.startswith(f"@{self.cfg['self_name']}")
 
         user_id = data.get("user_id", 0)
+        if self._handle_assistant_message(text, user_id, data):
+            return
         # 灵石赠送相关消息（接收码回复/确认面板/结算回执）优先识别；
         # 命中即消费，避免污染回复队列。接收码回复不消费（@玩家，本就会被忽略）
         if self._handle_gift_events(text, user_id, data):
@@ -140,6 +142,21 @@ class MessagingMixin:
         self._domain_trigger_hint = None
         self._spawn(self._send_group_notice(
             f"[CQ:at,qq={user}] {text}", "秘域接管通知"))
+
+    def _handle_assistant_message(self, text: str, user_id, raw: dict) -> bool:
+        """接收增强版辅助建议，不进入原有小小回复队列。"""
+        assistant_qq = self.cfg.get("assistant_qq")
+        if not assistant_qq or str(user_id) != str(assistant_qq):
+            return False
+        if "悬赏令推荐" in text:
+            self._assistant_bounty_q.put_nowait((text, raw))
+            logger.info("收到辅助机器人悬赏建议")
+            return True
+        if "推荐路线" in text and "秘域" in text:
+            self._assistant_realm_q.put_nowait((text, raw))
+            logger.info("收到辅助机器人秘域路线建议")
+            return True
+        return False
 
     def _is_domain_map_panel(self, raw: dict, text: str) -> bool:
         """识别小小返回的秘域地图面板（非路线/备药面板）。"""

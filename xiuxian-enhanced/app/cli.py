@@ -83,8 +83,8 @@ def cmd_bootstrap(args):
     auth = AuthService(settings)
     with session_factory() as db:
         existing = list(db.scalars(select(AppUser).where(AppUser.role == "admin")))
-        if existing and not args.force:
-            print("已存在管理员账户，拒绝重复 bootstrap（使用 --force 可强制创建新管理员）",
+        if existing:
+            print("增强版仅支持一个管理员账户，拒绝重复 bootstrap",
                   file=sys.stderr)
             sys.exit(1)
         try:
@@ -305,9 +305,7 @@ def main():
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("migrate", help="执行数据库 migration")
     sub.add_parser("check-db", help="只读检查数据库版本和加密配置")
-    p_boot = sub.add_parser("bootstrap", help="创建初始管理员")
-    p_boot.add_argument("--force", action="store_true",
-                        help="已存在管理员时仍允许创建")
+    sub.add_parser("bootstrap", help="创建唯一管理员")
     p_import = sub.add_parser("import-json", help="从旧版 JSON 导入配置")
     p_import.add_argument("--config-dir", required=True, help="旧版 config 目录路径")
     p_import.add_argument("--overwrite", action="store_true",
