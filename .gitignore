@@ -25,7 +25,18 @@
 **/*.db
 .idea/
 .vscode/
-test/
+
+# Local tests and test artifacts
+**/test/
+**/tests/
+**/__test__/
+**/__tests__/
+**/test_*
+**/test.*
+**/*_test.*
+**/*.test.*
+**/*.spec.*
+
 Thumbs.db
 Desktop.ini
 
